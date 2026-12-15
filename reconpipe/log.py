@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 from rich.console import Console
 from rich.logging import RichHandler
@@ -21,7 +22,8 @@ def setup_logging(verbosity: int, logfile: str | None = None) -> None:
         RichHandler(console=console, show_path=verbosity >= 3, rich_tracebacks=True, markup=False)
     ]
     if logfile:
-        fh = logging.FileHandler(logfile, encoding="utf-8")
+        Path(logfile).parent.mkdir(parents=True, exist_ok=True)
+        fh =logging.FileHandler(logfile, encoding="utf-8")
         fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
         handlers.append(fh)
     logging.basicConfig(level=level, format="%(message)s", handlers=handlers, force=True)

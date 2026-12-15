@@ -75,7 +75,7 @@ class DnsPhase(Phase):
         self._email_checks(ctx, apex)
         # Only judge DMARC when the apex actually resolves; otherwise a broken/sinkholed resolver
         # would produce a false "No DMARC" finding.
-        dmarc = await ctx.dns.query_strict(f"_dmarc.{ctx.domain}", "TXT") if apex else None
+        dmarc = await self._dmarc_lookup(ctx) if apex else None
         if dmarc is None:
             self.log.warning("Apex did not resolve or DMARC lookup failed; skipping DMARC check")
             dmarc = []
@@ -94,6 +94,20 @@ class DnsPhase(Phase):
             "dmarc": dmarc,
             "stats": {"resolved": len(resolved), "unresolved": len(unresolved), "unique_ips": len(by_ip)},
         }
+
+    async def _dmarc_lookup(self, ctx: Context) -> list[str] | None:
+        """DMARC TXT for the target, falling back to parent domains like a mail receiver would
+        (RFC 7489 6.6.3), so a subdomain target is not flagged when its parent has a policy.
+        Stops at two labels (approximate organizational domain, no public-suffix list)."""
+        labels = ctx.domain.split(".")
+        for i in range(0, max(len(labels) - 1, 1)):
+            name = ".".join(labels[i:])
+            recs = await ctx.dns.query_strict(f"_dmarc.{name}", "TXT")
+            if recs is None:
+                return None
+            if any(t.lower().startswith("v=dmarc1") for t in recs):
+                return recs
+        return []
 
     def _email_checks(self, ctx: Context, apex: dict[str, Any]) -> None:
         txt = apex.get("TXT", [])
