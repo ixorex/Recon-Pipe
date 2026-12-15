@@ -25,7 +25,25 @@ Async, phase-based automated reconnaissance pipeline for **authorized** security
 | 6 | Content Discovery | `content` | built-in path wordlist + robots.txt entries, soft-404 calibration, flags admin panels/backups/configs/.git/.env |
 | 7 | JS/Endpoint Extraction | `js` | first-party JS + inline scripts: endpoints, secrets (AWS, GitHub, Stripe, Slack, JWT, keys...), internal URLs, comments, source maps |
 | 8 | Vulnerability Checks | `vulns` | missing security headers, cookie flags, open redirect, CORS, exposed .git, directory listing, takeover verification, default creds (opt-in) |
-| 9 | Report Generation | `report` | severity-ranked (Critical/High/Medium/Low/Info) JSON + HTML + Markdown |
+| 9 | Active Testing (opt-in `--active`) | `active` | SQLi (error-based, path, JSON login bypass), reflected XSS, path traversal, null-byte file-filter bypass, open redirect (incl. allowlist bypass), SSRF candidates, JWT checks (alg=none, sensitive claims), unauthenticated API data, IDOR, verbose errors |
+| 10 | Report Generation | `report` | severity-ranked JSON + HTML + Markdown, every finding mapped to MITRE ATT&CK, a kill-chain attack plan, and an ATT&CK Navigator layer |
+
+### MITRE ATT&CK mapping
+
+Every finding is tagged with ATT&CK Enterprise techniques (e.g. SQLi login bypass → T1190 + T1078,
+exposed `.env` → T1552.001). The report adds an **attack plan**: techniques grouped by tactic in
+kill-chain order, each with the next step an attacker would take. `attack-navigator-layer.json`
+opens directly in the [ATT&CK Navigator](https://mitre-attack.github.io/attack-navigator/) as a
+severity heat map. Technique names and tactics come from MITRE's official STIX data bundled in
+`reconpipe/data/attack.json` (currently v20.1); refresh with `python tools/update_attack_data.py
+enterprise-attack.json` and run the tests, which fail if a mapped technique was revoked.
+
+### Active testing
+
+`--active` sends real attack payloads and asks you to confirm authorization (`-y` skips the prompt).
+Payloads are detection-only: nothing is modified and there are no out-of-band callbacks, but login
+bypass attempts do create sessions. **Only use it on systems you own or have written permission to test**,
+e.g. a local [OWASP Juice Shop](https://owasp.org/www-project-juice-shop/).
 
 ## Install
 
@@ -58,6 +76,9 @@ reconpipe scan -d example.com --sub-wordlist big.txt --content-wordlist raft.txt
 # Local lab target (e.g. OWASP Juice Shop): subdomain/DNS/email checks are skipped,
 # and the given port is probed first
 reconpipe scan -d localhost:3000 --threads 10
+
+# Active vulnerability testing + MITRE ATT&CK attack plan (authorized targets ONLY)
+reconpipe scan -d localhost:3000 --active
 
 # Opt-in default credential checks on HTTP Basic-auth admin panels
 reconpipe scan -d example.com --default-creds
@@ -106,9 +127,11 @@ results/example.com/
 ├── 06_content.json
 ├── 07_js.json           # contains FULL secret values (also embedded in report.json); HTML/MD show redacted values
 ├── 08_vulns.json
-├── report.json
+├── 09_active.json       # every active test run, with payload URL and result
+├── report.json          # includes per-finding ATT&CK techniques and the attack plan
 ├── report.html
-└── report.md
+├── report.md
+└── attack-navigator-layer.json
 ```
 
 Every phase file has a `findings` list; the report merges, de-duplicates and severity-sorts them.

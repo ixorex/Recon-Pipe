@@ -55,6 +55,39 @@ def test_classify():
     assert classify("/metrics")[0] == "metrics"
 
 
+def test_attack_mapping_ids_exist():
+    # Fails when ATT&CK revokes a technique we map to (refresh with tools/update_attack_data.py)
+    from reconpipe.attack import PHASE_TECHNIQUES, PLAYBOOK, RULES, attack_data
+    known = attack_data()["techniques"]
+    used = {t for _, _, ids in RULES for t in ids} | {t for v in PHASE_TECHNIQUES.values() for t in v}
+    used |= set(PLAYBOOK) | {"T1133"}
+    assert not sorted(used - set(known))
+
+
+def test_attack_map_finding():
+    from reconpipe.attack import map_finding
+    ids = [a["id"] for a in map_finding({"title": "SQL injection authentication bypass",
+                                         "tags": ["active", "auth-bypass", "sqli"]})]
+    assert "T1190" in ids and "T1078" in ids
+    smb = {"title": "SMB exposed", "tags": ["ports", "exposure"], "description": "Port 445/tcp is open"}
+    assert "T1133" in [a["id"] for a in map_finding(smb)]
+    assert map_finding({"title": "x", "tags": []}) == []
+
+
+def test_js_template_endpoints():
+    r = extract("get(`${this.hostServer}/rest/products/search?q=${t}`);x='./redirect?to=https://a.b'"
+                ";this.sanitizer.bypassSecurityTrustHtml(v)", "example.com")
+    assert "/rest/products/search?q=" in r["endpoints"]
+    assert "./redirect?to=https://a.b" in r["endpoints"]
+    assert r["dom_sinks"] == ["bypassSecurityTrustHtml"]
+
+
+def test_with_param():
+    from reconpipe.phases.active import _with_param
+    assert _with_param("http://h/s?q=1&a=2", "q", "x'") == "http://h/s?a=2&q=x%27"
+    assert _with_param("http://h/s", "f", "..%2fetc", raw=True) == "http://h/s?f=..%2fetc"
+
+
 def test_dir_listing_express():
     from reconpipe.phases.vulns import DIR_LISTING
     assert DIR_LISTING.search("<title>listing directory /ftp</title>")

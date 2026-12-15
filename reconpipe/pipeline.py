@@ -56,7 +56,7 @@ async def run_pipeline(domain: str, cfg: Config, outdir: Path, phases: list[str]
                     if not ctx.data(req):
                         log.warning("%s needs output of '%s' which is missing; results may be empty",
                                     phase.name, req)
-                progress.update(overall, description=f"Phase {idx}/9: {phase.title}")
+                progress.update(overall, description=f"Phase {idx}/{len(PHASES) + 1}: {phase.title}")
                 t0 = time.monotonic()
                 try:
                     data = await phase.execute(ctx)
@@ -75,11 +75,13 @@ async def run_pipeline(domain: str, cfg: Config, outdir: Path, phases: list[str]
                 summary.append((phase.title, "[green]done", f"{elapsed:.1f}s"))
                 progress.advance(overall)
             if "report" in phases:
-                progress.update(overall, description="Phase 9/9: Report Generation")
+                n = len(PHASES) + 1
+                progress.update(overall, description=f"Phase {n}/{n}: Report Generation")
                 paths = generate(root)
                 summary.append(("Report Generation", "[green]done", "-"))
                 progress.advance(overall)
-                progress.console.print(f"[green]✓[/] 9. Report: {paths['html']}")
+                progress.console.print(f"[green]✓[/] {n}. Report: {paths['html']}")
+                progress.console.print(f"   ATT&CK Navigator layer: {paths['navigator']}")
         store.set_meta(finished=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), http_stats=http.stats)
 
     t = Table(title=f"ReconPipe - {domain}")

@@ -10,11 +10,12 @@ from pathlib import Path
 from typing import Any
 
 from reconpipe import __version__
+from reconpipe.attack import build_plan, enrich, navigator_layer
 from reconpipe.models import SEV_RANK, SEVERITIES
 from reconpipe.state import StateStore
 
 SEV_COLOR = {"critical": "#b00020", "high": "#e65100", "medium": "#f9a825", "low": "#1e88e5", "info": "#607d8b"}
-PHASE_ORDER = ["subdomain", "dns", "probe", "fingerprint", "ports", "content", "js", "vulns"]
+PHASE_ORDER = ["subdomain", "dns", "probe", "fingerprint", "ports", "content", "js", "vulns", "active"]
 
 
 def collect(store: StateStore) -> dict[str, Any]:
@@ -29,6 +30,8 @@ def collect(store: StateStore) -> dict[str, Any]:
                 seen.add(key)
                 findings.append(f)
     findings.sort(key=lambda f: (SEV_RANK.get(f["severity"], 9), f["host"], f["title"]))
+    enrich(findings)  # computed at report time, so older result folders get ATT&CK tags too
+    ran = [p for p, d in phases.items() if not d.get("skipped")]
     counts = Counter(f["severity"] for f in findings)
     return {
         "tool": "ReconPipe", "version": __version__,
@@ -37,6 +40,7 @@ def collect(store: StateStore) -> dict[str, Any]:
         "meta": store.meta, "manifest": store.manifest.get("phases", {}),
         "severity_counts": {s: counts.get(s, 0) for s in SEVERITIES},
         "findings": findings,
+        "attack_plan": build_plan(findings, ran),
         "phases": phases,
     }
 
@@ -52,13 +56,35 @@ def stats(r: dict[str, Any]) -> dict[str, Any]:
         "Open ports": p.get("ports", {}).get("stats", {}).get("open", 0),
         "Content hits": p.get("content", {}).get("stats", {}).get("hits", 0),
         "JS endpoints": p.get("js", {}).get("stats", {}).get("endpoints", 0),
+        "Active tests": p.get("active", {}).get("stats", {}).get("tests", "off"),
         "Findings": len(r["findings"]),
+        "ATT&CK techniques": len({a["id"] for f in r["findings"] for a in f.get("attack", [])}),
     }
 
 
 # --------------------------------------------------------------------------------- markdown
 def _md(s: Any) -> str:
     return str(s).replace("|", "\\|").replace("\n", " ")
+
+
+def _md_plan(r: dict[str, Any]) -> list[str]:
+    plan = r["attack_plan"]
+    out = [f"## MITRE ATT&CK attack plan (ATT&CK v{plan['attack_version']})", "",
+           "Findings grouped by tactic in kill-chain order. Each step is what an attacker would do next.", ""]
+    if not plan["steps"]:
+        out += ["No actionable techniques mapped.", ""]
+    for i, s in enumerate(plan["steps"], 1):
+        out += [f"### Step {i}: {s['tactic_name']}", ""]
+        for t in s["techniques"]:
+            out.append(f"- **[{t['id']}]({t['url']}) {_md(t['name'])}** ({t['max_severity']}): {_md(t['next_step'])}")
+            out += [f"  - {_md(f['title'])} ({f['severity']}): {_md(f['where'])}" for f in t["findings"][:8]]
+        out.append("")
+    if plan["recon_techniques"]:
+        out += ["Reconnaissance performed by ReconPipe: "
+                + ", ".join(f"{t['id']} {t['name']}" for t in plan["recon_techniques"]), "",
+                "Load `attack-navigator-layer.json` in https://mitre-attack.github.io/attack-navigator/ "
+                "to view the heat map.", ""]
+    return out
 
 
 def render_markdown(r: dict[str, Any]) -> str:
@@ -73,14 +99,16 @@ def render_markdown(r: dict[str, Any]) -> str:
         fs = [f for f in r["findings"] if f["severity"] == sev]
         if not fs or sev == "info":
             continue
-        out += [f"### {sev.title()} ({len(fs)})", "", "| Finding | Host | Evidence |", "|---|---|---|"]
-        out += [f"| {_md(f['title'])} | {_md(f.get('url') or f['host'])} | {_md(f['evidence'][:120])} |"
+        out += [f"### {sev.title()} ({len(fs)})", "", "| Finding | Host | ATT&CK | Evidence |", "|---|---|---|---|"]
+        out += [f"| {_md(f['title'])} | {_md(f.get('url') or f['host'])} | "
+                f"{_md(', '.join(a['id'] for a in f.get('attack', [])) or '-')} | {_md(f['evidence'][:120])} |"
                 for f in fs]
         out.append("")
     info = [f for f in r["findings"] if f["severity"] == "info"]
     if info:
         out += [f"### Info ({len(info)})", ""] + [f"- {_md(f['title'])}: {_md(f.get('url') or f['host'])}"
                                                    for f in info[:100]] + [""]
+    out += _md_plan(r)
     tech = r["phases"].get("fingerprint", {}).get("summary", {})
     if tech:
         out += ["## Technologies", "", "| Technology | Categories | Versions | Hosts |", "|---|---|---|---|"]
@@ -113,6 +141,10 @@ border-bottom:1px solid #eceef2;vertical-align:top;word-break:break-word}th{back
 code,pre{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}pre{white-space:pre-wrap;
 background:#f5f6f8;padding:8px;border-radius:4px;max-height:300px;overflow:auto}
 .f{border-left:4px solid;padding:8px 12px;margin:8px 0;background:#fbfbfc}.f h4{margin:0 0 4px}
+.chip{display:inline-block;background:#eef1f6;color:#1d2330;border-radius:4px;padding:2px 6px;margin:2px 4px 0 0;
+font-size:11px;text-decoration:none}.chip:hover{background:#dde3ee}.atk{margin:6px 0 0}
+.step h3{display:flex;align-items:center;gap:8px;margin:20px 0 6px}.num{background:#1d2330;color:#fff;
+border-radius:50%;width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;font-size:13px}
 .muted{color:#778;font-size:12px}input{padding:6px 10px;width:300px;border:1px solid #ccd;border-radius:4px}
 """
 JS = """
@@ -140,6 +172,39 @@ def _section(title: str, body: str, open_: bool = False, count: int | None = Non
     return f"<details{' open' if open_ else ''}><summary>{e(title)}{c}</summary><div>{body}</div></details>"
 
 
+def _attack_url(tid: str) -> str:
+    return f"https://attack.mitre.org/techniques/{tid.replace('.', '/')}/"
+
+
+def _attack_chips(f: dict[str, Any]) -> str:
+    if not f.get("attack"):
+        return ""
+    return "<p class=atk>" + "".join(
+        f"<a class=chip href='{e(_attack_url(a['id']))}' target=_blank rel=noopener "
+        f"title='{e(', '.join(a['tactics']))}'>{e(a['id'])} {e(a['name'])}</a>" for a in f["attack"]) + "</p>"
+
+
+def _html_plan(r: dict[str, Any]) -> str:
+    plan = r["attack_plan"]
+    if not plan["steps"]:
+        return "<p class=muted>No actionable ATT&amp;CK techniques mapped.</p>"
+    parts = []
+    for i, s in enumerate(plan["steps"], 1):
+        techs = "".join(
+            f"<div class=f style='border-color:{SEV_COLOR[t['max_severity']]}'><h4><span class=sev "
+            f"style='background:{SEV_COLOR[t['max_severity']]}'>{e(t['max_severity'])}</span> "
+            f"<a href='{e(t['url'])}' target=_blank rel=noopener>{e(t['id'])}</a> {e(t['name'])}</h4>"
+            f"<p><b>Next step:</b> {e(t['next_step'])}</p><ul>"
+            + "".join(f"<li>{e(f['title'])} <span class=muted>({e(f['severity'])}, {e(f['where'])})</span></li>"
+                      for f in t["findings"][:10]) + "</ul></div>"
+            for t in s["techniques"])
+        parts.append(f"<div class=step><h3><span class=num>{i}</span>{e(s['tactic_name'])}</h3>{techs}</div>")
+    recon = ", ".join(f"{t['id']} {t['name']}" for t in plan["recon_techniques"])
+    return ("".join(parts) + (f"<p class=muted>Reconnaissance performed by ReconPipe: {e(recon)}</p>" if recon else "")
+            + "<p class=muted>Open <code>attack-navigator-layer.json</code> in the ATT&amp;CK Navigator "
+              "(mitre-attack.github.io/attack-navigator) for a heat map.</p>")
+
+
 def render_html(r: dict[str, Any]) -> str:
     p = r["phases"]
     cards = "".join(f"<div class=card><div class=v>{e(v)}</div><div class=k>{e(k)}</div></div>"
@@ -157,7 +222,8 @@ def render_html(r: dict[str, Any]) -> str:
             f" &middot; phase: {e(f['phase'])}</div>"
             + (f"<p>{e(f['description'])}</p>" if f.get("description") else "")
             + (f"<pre>{e(f['evidence'])}</pre>" if f.get("evidence") else "")
-            + (f"<p><b>Fix:</b> {e(f['remediation'])}</p>" if f.get("remediation") else "") + "</div>"
+            + (f"<p><b>Fix:</b> {e(f['remediation'])}</p>" if f.get("remediation") else "")
+            + _attack_chips(f) + "</div>"
             for f in fs)
         fsec.append(_section(f"{sev.title()} findings", items, open_=sev in ("critical", "high"), count=len(fs)))
 
@@ -217,6 +283,8 @@ def render_html(r: dict[str, Any]) -> str:
 <main><div class=grid>{cards}</div><h2>Findings</h2><div class=grid>{sevcards}</div>
 <p><input placeholder="Filter findings..." oninput="filt(this.value)"></p>
 {''.join(fsec) or '<p class=muted>No findings.</p>'}
+<h2>MITRE ATT&amp;CK attack plan <span class=muted>(ATT&amp;CK v{e(r['attack_plan']['attack_version'])})</span></h2>
+{_html_plan(r)}
 <h2>Recon data</h2>{''.join(secs)}
 </main></body></html>"""
 
@@ -225,8 +293,11 @@ def generate(results_dir: str | Path) -> dict[str, Path]:
     store = StateStore(Path(results_dir))
     r = collect(store)
     root = Path(results_dir)
-    paths = {"json": root / "report.json", "html": root / "report.html", "markdown": root / "report.md"}
+    paths = {"json": root / "report.json", "html": root / "report.html", "markdown": root / "report.md",
+             "navigator": root / "attack-navigator-layer.json"}
     paths["json"].write_text(json.dumps(r, indent=2, default=str, ensure_ascii=False), encoding="utf-8")
+    layer = navigator_layer(r["target"], r["findings"], r["attack_plan"])
+    paths["navigator"].write_text(json.dumps(layer, indent=2, ensure_ascii=False), encoding="utf-8")
     paths["html"].write_text(render_html(r), encoding="utf-8")
     paths["markdown"].write_text(render_markdown(r), encoding="utf-8")
     return paths

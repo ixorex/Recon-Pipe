@@ -23,7 +23,8 @@ console = Console()
 ALIASES = {"subdomains": "subdomain", "sub": "subdomain", "resolve": "dns", "http": "probe",
            "tech": "fingerprint", "fp": "fingerprint", "port": "ports", "portscan": "ports",
            "dirs": "content", "content-discovery": "content", "javascript": "js", "endpoints": "js",
-           "vuln": "vulns", "vulnerabilities": "vulns", "reports": "report"}
+           "vuln": "vulns", "vulnerabilities": "vulns", "reports": "report", "attack": "active",
+           "exploit": "active"}
 
 
 def parse_phases(value: str | None) -> list[str]:
@@ -67,6 +68,10 @@ def scan(
     top_ports: int | None = typer.Option(None, "--top-ports", help="Number of top ports to scan (max 100)"),
     default_creds: bool = typer.Option(False, "--default-creds",
                                        help="Try default creds on Basic-auth admin panels (active, opt-in)"),
+    active: bool = typer.Option(False, "--active",
+                                help="Send attack payloads (SQLi, XSS, traversal, JWT, login bypass). "
+                                     "ONLY on targets you own or are authorized to test"),
+    yes: bool = typer.Option(False, "-y", "--yes", help="Skip the --active authorization prompt"),
     exclude: list[str] | None = typer.Option(None, "--exclude", help="Regex of hosts to exclude (repeatable)"),
     verbose: int = typer.Option(0, "-v", "--verbose", count=True, help="-v info, -vv debug, -vvv trace"),
     log_file: Path | None = typer.Option(None, "--log-file", help="Also write logs to this file"),
@@ -86,6 +91,12 @@ def scan(
         overrides["subdomain"]["bruteforce"] = False
     if default_creds:
         overrides["vulns"] = {"default_creds": True}
+    if active:
+        console.print(f"[bold red]--active sends attack payloads to {domain}.[/] Only continue if you own it "
+                      "or have written permission to test it.")
+        if not yes and not typer.confirm("Are you authorized to actively test this target?", default=False):
+            raise typer.Exit(1)
+        overrides["active"] = {"enabled": True}
     try:
         cfg = load_config(config, overrides)
     except (FileNotFoundError, ValueError) as e:
@@ -142,8 +153,9 @@ def phases() -> None:
     """List pipeline phases."""
     from reconpipe.phases import PHASES
     for i, P in enumerate(PHASES, 1):
-        console.print(f"{i}. [bold]{P.name}[/] - {P.title}")
-    console.print("9. [bold]report[/] - Report Generation")
+        note = " [red](opt-in: --active)[/]" if P.name == "active" else ""
+        console.print(f"{i}. [bold]{P.name}[/] - {P.title}{note}")
+    console.print(f"{len(PHASES) + 1}. [bold]report[/] - Report Generation (with MITRE ATT&CK plan)")
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -36,7 +36,7 @@ reconpipe = "reconpipe.cli:app"
 include = ["reconpipe*"]
 
 [tool.setuptools.package-data]
-reconpipe = ["wordlists/*.txt", "data/*.yaml"]
+reconpipe = ["wordlists/*.txt", "data/*.yaml", "data/*.json"]
 
 [tool.ruff]
 line-length = 110

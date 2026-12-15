@@ -15,9 +15,18 @@ INLINE_SCRIPT = re.compile(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", re.IGN
 # LinkFinder-style endpoint regex (simplified)
 ENDPOINT_RE = re.compile(
     r"""["'`]((?:https?:)?//[a-zA-Z0-9.\-]+\.[a-z]{2,}[^"'`\s<>]*|"""
-    r"""/(?:api|v\d+|graphql|rest|internal|admin|auth|oauth|user|users|account)[^"'`\s<>]*|"""
+    # Optional template-literal prefix such as `${this.hostServer}/rest/...`
+    r"""(?:\$\{[\w.]{1,60}\})?/(?:api|v\d+|graphql|rest|internal|admin|auth|oauth|user|users|account|"""
+    r"""upload|file-upload|download|redirect|search|login|logout|profile|b2b|ftp)\b[^"'`\s<>]*|"""
+    r"""\./[a-zA-Z0-9_\-/]+\?[^"'`\s<>]*|"""
+    # Any relative path carrying query parameters (inputs for active testing)
+    r"""/[a-zA-Z0-9_\-/.]+\?[a-zA-Z_][\w\-]*=[^"'`\s<>]*|"""
     r"""[a-zA-Z0-9_\-/]{1,}/[a-zA-Z0-9_\-/]{1,}\.(?:php|asp|aspx|jsp|json|action|do|html?)(?:\?[^"'`\s<>]*)?)["'`]"""
 )
+TEMPLATE_VAR = re.compile(r"\$\{[^}]{0,80}\}")
+# Explicitly unsafe HTML sinks (framework escape hatches). Generic innerHTML is too noisy in bundles.
+DOM_SINKS = re.compile(r"bypassSecurityTrust(?:Html|Script|ResourceUrl|Url)|dangerouslySetInnerHTML|"
+                       r"\bv-html\b|document\.write\(")
 
 # Secret patterns. (name, regex, severity). Kept high-precision to limit false positives.
 SECRETS: list[tuple[str, str, str]] = [
@@ -56,7 +65,10 @@ COMMENT_KEYWORDS = re.compile(r"(?i)\b(todo|fixme|hack|xxx|bug|password|secret|t
 
 
 def extract(js: str, domain: str) -> dict[str, Any]:
-    endpoints = sorted({m for m in ENDPOINT_RE.findall(js) if len(m) < 300})
+    # `${...}` placeholders are dropped, keeping the path and parameter names (e.g. search?q=)
+    endpoints = sorted({e for e in (TEMPLATE_VAR.sub("", m) for m in ENDPOINT_RE.findall(js) if len(m) < 300)
+                        if e and e != "/"})
+    sinks = sorted(set(DOM_SINKS.findall(js)))
     secrets = []
     for name, rx, sev in _SECRETS:
         for m in rx.finditer(js):
@@ -76,7 +88,7 @@ def extract(js: str, domain: str) -> dict[str, Any]:
         if COMMENT_KEYWORDS.search(c) and "license" not in c.lower() and "@preserve" not in c:
             comments.append(truncate(c.strip(), 300))
     return {"endpoints": endpoints[:1000], "secrets": secrets[:100], "internal_urls": internal[:200],
-            "in_scope_urls": in_scope[:500], "comments": comments[:100]}
+            "in_scope_urls": in_scope[:500], "comments": comments[:100], "dom_sinks": sinks}
 
 
 def redact(v: str) -> str:
@@ -142,6 +154,13 @@ class JsPhase(Phase):
                              description="Verify manually; rotate the credential if it is valid.",
                              remediation="Remove secrets from client-side code and rotate them.",
                              tags=["js", "secret"])
+            if f.get("dom_sinks"):
+                self.finding(title="Unsafe DOM sink in JavaScript (possible DOM XSS)", severity="low",
+                             host=f["host"], url=f["url"], evidence=", ".join(f["dom_sinks"]),
+                             description="Client code bypasses the framework's HTML escaping. If any of these "
+                                         "sinks receives user input (URL, search, API data) it is DOM XSS.",
+                             remediation="Avoid sanitizer bypasses; sanitize input bound to these sinks.",
+                             tags=["js", "xss-sink"])
             if f["internal_urls"]:
                 self.finding(title="Internal URLs referenced in JavaScript", severity="info", host=f["host"],
                              url=f["url"], evidence=", ".join(f["internal_urls"][:5]), tags=["js"])

@@ -104,7 +104,16 @@ class HttpClient:
                     proxy=self.proxy, max_redirects=max_redirects,
                 ) as resp:
                     # Cap body size: a hostile server could stream unbounded data (memory DoS).
-                    raw = await resp.content.read(max_body or self.max_body)
+                    # StreamReader.read(n) returns as soon as *any* data is buffered, so loop
+                    # until EOF or the cap; a single read() silently truncated large bodies.
+                    limit = max_body or self.max_body
+                    buf = bytearray()
+                    while len(buf) < limit:
+                        chunk = await resp.content.read(limit - len(buf))
+                        if not chunk:
+                            break
+                        buf += chunk
+                    raw = bytes(buf)
                     charset = resp.charset or "utf-8"
                     body = raw.decode(charset, errors="replace")
                     return HttpResult(

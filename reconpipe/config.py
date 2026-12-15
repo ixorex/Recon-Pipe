@@ -29,6 +29,7 @@ DEFAULTS: dict[str, Any] = {
     "content": {"wordlist": None, "max_hosts": 50, "extensions": []},
     "js": {"max_files_per_host": 30, "max_file_size": 3_000_000},
     "vulns": {"default_creds": False, "open_redirect": True, "cors": True},
+    "active": {"enabled": False, "max_endpoints": 150},  # attack payloads: authorized targets only
     "scope": {"exclude": []},      # subdomains/regex to exclude
 }
 
@@ -112,6 +113,9 @@ content:
   max_hosts: 50
 vulns:
   default_creds: false # active login attempts: enable ONLY when explicitly in scope
+active:
+  enabled: false       # SQLi/XSS/traversal/JWT payloads (--active): authorized targets ONLY
+  max_endpoints: 150
 scope:
   exclude: []          # e.g. ["^vpn\\\\.", "legacy.example.com"]
 """
