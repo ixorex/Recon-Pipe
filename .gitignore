@@ -1,0 +1,20 @@
+__pycache__/
+*.egg-info/
+.venv/
+results/
+reconpipe.yaml
+.pytest_cache/
+dist/
+build/
+
+# Secrets and local config
+.env
+.env.*
+config.yaml
+*.local.yaml
+
+# Python / tooling
+*.pyc
+.ruff_cache/
+venv/
+

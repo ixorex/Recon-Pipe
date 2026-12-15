@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "reconpipe"
+version = "0.1.0"
+description = "Async, phase-based automated reconnaissance pipeline for authorized security testing"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [{ name = "ReconPipe contributors" }]
+keywords = ["recon", "security", "bug-bounty", "pentest", "asyncio"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: MIT License",
+  "Topic :: Security",
+  "Environment :: Console",
+]
+dependencies = [
+  "aiohttp>=3.9",
+  "dnspython>=2.4",
+  "typer>=0.12",
+  "rich>=13.0",
+  "PyYAML>=6.0",
+  "cryptography>=41",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7", "pytest-asyncio>=0.23", "ruff>=0.4"]
+
+[project.scripts]
+reconpipe = "reconpipe.cli:app"
+
+[tool.setuptools.packages.find]
+include = ["reconpipe*"]
+
+[tool.setuptools.package-data]
+reconpipe = ["wordlists/*.txt", "data/*.yaml"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_default_fixture_loop_scope = "function"

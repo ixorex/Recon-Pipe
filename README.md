@@ -1,0 +1,131 @@
+# ReconPipe
+
+Async, phase-based automated reconnaissance pipeline for **authorized** security testing
+(bug bounty programs in scope, pentest engagements, your own assets).
+
+> ⚠️ Only scan targets you have written permission to test. Port scanning, content brute-forcing and
+> default-credential checks are active techniques and may be illegal without authorization.
+
+## Features
+
+- **Async everywhere**: `asyncio` + `aiohttp` + `dnspython`, global concurrency (`--threads`) and rate limiting (`--rate-limit`)
+- **Modular pipeline**: each phase reads the previous phase's JSON and writes its own (`NN_<phase>.json`)
+- **Resumable**: state saved atomically after every phase; `--resume` skips completed phases
+- **Fault tolerant**: a failing host, API or even a whole phase is logged and the pipeline continues
+- **Rich CLI** with progress bars, `-v/-vv/-vvv` logging, YAML config, bundled wordlists
+- **Reports**: `report.json`, collapsible/filterable `report.html`, and `report.md`
+
+| # | Phase | Name | What it does |
+|---|-------|------|--------------|
+| 1 | Subdomain Enumeration | `subdomain` | crt.sh, HackerTarget, AlienVault OTX, SecurityTrails (API key), DNS brute-force, wildcard detection |
+| 2 | DNS Resolution & Analysis | `dns` | A/AAAA/CNAME (+MX/TXT/NS for zone names), IP grouping, CDN/WAF detection, dangling-CNAME takeover candidates, SPF/DMARC |
+| 3 | HTTP Probing | `probe` | 80/443/8080/8443: status, title, length, redirect chain, headers, TLS cert (SANs, issuer, expiry, trust) |
+| 4 | Tech Fingerprinting | `fingerprint` | headers, cookies, HTML, meta tags, scripts, robots.txt / sitemap.xml / security.txt, Wappalyzer-style categories |
+| 5 | Port Scanning | `ports` | async TCP connect scan of top 100 ports per unique IP, banner grabbing (CDN IPs skipped by default) |
+| 6 | Content Discovery | `content` | built-in path wordlist + robots.txt entries, soft-404 calibration, flags admin panels/backups/configs/.git/.env |
+| 7 | JS/Endpoint Extraction | `js` | first-party JS + inline scripts: endpoints, secrets (AWS, GitHub, Stripe, Slack, JWT, keys...), internal URLs, comments, source maps |
+| 8 | Vulnerability Checks | `vulns` | missing security headers, cookie flags, open redirect, CORS, exposed .git, directory listing, takeover verification, default creds (opt-in) |
+| 9 | Report Generation | `report` | severity-ranked (Critical/High/Medium/Low/Info) JSON + HTML + Markdown |
+
+## Install
+
+```bash
+pip install .            # or: pip install -e '.[dev]' for development
+reconpipe --help
+```
+
+Requires Python 3.10+.
+
+## Usage
+
+```bash
+# Full pipeline
+reconpipe scan -d example.com --threads 50 --output ./results/
+
+# Selected phases, resuming from saved state
+reconpipe scan -d example.com --phases subdomain,dns,probe --resume
+
+# Regenerate the reports from saved phase data
+reconpipe report ./results/example.com/
+
+# Through Burp, slower, more logging, exclude hosts
+reconpipe scan -d example.com --proxy http://127.0.0.1:8080 --rate-limit 10 -vv \
+  --exclude '^vpn\.' --exclude 'legacy\.example\.com'
+
+# Custom wordlists, fewer ports, no DNS brute-force
+reconpipe scan -d example.com --sub-wordlist big.txt --content-wordlist raft.txt --top-ports 30 --no-bruteforce
+
+# Opt-in default credential checks on HTTP Basic-auth admin panels
+reconpipe scan -d example.com --default-creds
+
+reconpipe phases          # list phases
+reconpipe init-config     # write an example reconpipe.yaml
+```
+
+Phase aliases are accepted (`sub`, `http`, `tech`, `portscan`, `dirs`, `endpoints`, `vuln`...).
+
+## Configuration
+
+Config is merged from: defaults → `~/.config/reconpipe/config.yaml` → `./reconpipe.yaml` → `--config` → CLI flags.
+API keys can also come from env vars `RECONPIPE_SECURITYTRAILS_KEY` and `RECONPIPE_OTX_KEY`.
+
+```yaml
+threads: 50
+rate_limit: 100          # requests/sec, 0 = unlimited
+timeout: 10
+verify_tls: false
+proxy: null
+resolvers: [1.1.1.1, 8.8.8.8, 9.9.9.9]
+api_keys:
+  securitytrails: "YOUR_KEY"
+  otx: null
+subdomain: {bruteforce: true, wordlist: null, max_bruteforce: 5000}
+ports: {top: 100, scan_cdn: false, concurrency: 300}
+content: {wordlist: null, max_hosts: 50, extensions: [php, bak]}
+js: {max_files_per_host: 30}
+vulns: {default_creds: false, open_redirect: true, cors: true}
+scope: {exclude: []}
+```
+
+API keys are masked (`abc***`) before config is written into `manifest.json`.
+
+## Output layout
+
+```
+results/example.com/
+├── manifest.json        # phase status, timings, redacted config (drives --resume)
+├── 01_subdomain.json
+├── 02_dns.json
+├── 03_probe.json
+├── 04_fingerprint.json
+├── 05_ports.json
+├── 06_content.json
+├── 07_js.json           # contains FULL secret values (also embedded in report.json); HTML/MD show redacted values
+├── 08_vulns.json
+├── report.json
+├── report.html
+└── report.md
+```
+
+Every phase file has a `findings` list; the report merges, de-duplicates and severity-sorts them.
+
+## Development
+
+```bash
+pip install -e '.[dev]'
+pytest -q          # unit tests + integration test against a local deliberately-vulnerable aiohttp app
+```
+
+Add a phase by subclassing `reconpipe.phases.base.Phase` (set `name`, `title`, `requires`, implement
+`async run(ctx) -> dict`) and registering it in `reconpipe/phases/__init__.py`.
+
+## Security notes
+
+- TLS verification is **off** by default so broken-cert hosts can be probed. Don't route real credentials through it.
+- Results contain sensitive data (secrets found in JS, exposed `.env` content). Protect the output directory.
+- The HTML report escapes all target-controlled data and ships a restrictive CSP.
+- `yaml.safe_load` is used for config; the target domain is sanitized before being used as a directory name.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
