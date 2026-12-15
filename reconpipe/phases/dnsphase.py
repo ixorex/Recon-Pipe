@@ -122,7 +122,7 @@ class DnsPhase(Phase):
         (RFC 7489 6.6.3), so a subdomain target is not flagged when its parent has a policy.
         Stops at two labels (approximate organizational domain, no public-suffix list)."""
         labels = ctx.domain.split(".")
-        for i in range(0, max(len(labels) - 1, 1)):
+        for i in range(max(len(labels) - 1, 1)):
             name = ".".join(labels[i:])
             recs = await ctx.dns.query_strict(f"_dmarc.{name}", "TXT")
             if recs is None:
