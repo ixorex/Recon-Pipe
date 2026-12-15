@@ -23,7 +23,7 @@ REDIRECT_PARAMS = ["next", "url", "redirect", "redirect_uri", "redirect_url", "r
                    "redir", "callback", "forward", "out", "view", "to"]
 REDIRECT_PAYLOADS = [f"https://{CANARY_HOST}/", f"//{CANARY_HOST}/", f"/\\{CANARY_HOST}/",
                      f"https:{CANARY_HOST}"]
-DIR_LISTING = re.compile(r"<title>\s*(Index of /|Directory listing for|Directory Listing)|"
+DIR_LISTING = re.compile(r"<title>\s*(Index of /|Directory listing for|Directory Listing|listing directory /)|"
                          r"\[To Parent Directory\]|<h1>Index of /", re.IGNORECASE)
 SEC_HEADERS = {
     "content-security-policy": ("Content-Security-Policy", "Mitigates XSS and data injection."),
@@ -67,8 +67,9 @@ class VulnPhase(Phase):
         await ctx.run_tasks("vuln checks", targets, per_host)
 
         # Directory listing on directories found by content discovery
+        # (any HTML hit, not just paths ending in "/": many servers list /ftp without the slash)
         dirs = [h["url"] for hits in ctx.data("content").get("results", {}).values() for h in hits
-                if h["status"] == 200 and h["path"].endswith("/")]
+                if h["status"] == 200 and (h["path"].endswith("/") or "text/html" in h.get("content_type", ""))]
 
         async def dir_check(url: str) -> None:
             r = await ctx.http.get(url, max_body=100_000)

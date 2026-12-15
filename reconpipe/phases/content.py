@@ -26,6 +26,7 @@ RULES: list[tuple[str, str, str, str | None]] = [
     (r"(phpinfo\.php|info\.php)$", "phpinfo", "medium", r"phpinfo\(\)|PHP Version"),
     (r"(server-status|server-info)$", "apache-status", "medium", r"Apache Server (Status|Information)"),
     (r"(actuator(/env|/heapdump|/mappings)?|actuator/health)$", "spring-actuator", "medium", None),
+    (r"/(metrics|prometheus)$", "metrics", "low", r"^# (HELP|TYPE) "),
     (r"(swagger(-ui)?(\.html)?|api-docs|openapi\.json|swagger\.json|graphql|graphiql)$", "api-docs", "low", None),
     (r"(admin|administrator|wp-admin|wp-login\.php|manager/html|phpmyadmin|adminer\.php|cpanel|console|"
      r"login|dashboard|jenkins|grafana|kibana)", "admin-panel", "info", None),
@@ -35,7 +36,7 @@ RULES: list[tuple[str, str, str, str | None]] = [
 CAT_LABEL = {"git-exposure": "Git repository", "vcs-exposure": "VCS metadata", "env-file": ".env file",
              "database-backup": "database backup", "backup-file": "backup file", "config-file": "config file",
              "phpinfo": "phpinfo()", "apache-status": "Apache status page", "spring-actuator": "Spring Actuator",
-             "api-docs": "API documentation", "admin-panel": "admin panel", "debug": "debug endpoint"}
+             "api-docs": "API documentation", "metrics": "Prometheus metrics", "admin-panel": "admin panel", "debug": "debug endpoint"}
 _RULES = [(re.compile(p, re.IGNORECASE), c, s, re.compile(v, re.MULTILINE) if v else None) for p, c, s, v in RULES]
 
 

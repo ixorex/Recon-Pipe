@@ -82,7 +82,7 @@ TECH: dict[str, dict] = {
     # --- JS libraries / frontend
     "React": {"cats": ["JavaScript frameworks"], "html": [r"data-reactroot", r"react(?:\.production)?\.min\.js"]},
     "Vue.js": {"cats": ["JavaScript frameworks"], "html": [r"data-v-[0-9a-f]{8}", r"vue(?:\.runtime)?(?:\.min)?\.js"]},
-    "Angular": {"cats": ["JavaScript frameworks"], "html": [r"ng-version=\"([\d.]+)\"", r"ng-app"]},
+    "Angular": {"cats": ["JavaScript frameworks"], "html": [r"ng-version=\"([\d.]+)\"", r"ng-app", r"<app-root[\s>]"]},
     "Svelte": {"cats": ["JavaScript frameworks"], "html": [r"svelte-[a-z0-9]{6}"]},
     "jQuery": {"cats": ["JavaScript libraries"], "script": [r"jquery[.-]?([\d.]+)?(?:\.min)?\.js"]},
     "Bootstrap": {"cats": ["UI frameworks"], "script": [r"bootstrap(?:\.bundle)?(?:\.min)?\.js"],

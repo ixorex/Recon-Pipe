@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from importlib import resources
 from pathlib import Path
@@ -17,12 +18,34 @@ def normalize_host(h: str) -> str | None:
     return h if HOST_RE.match(h) else None
 
 
+def is_ip(h: str) -> bool:
+    try:
+        ipaddress.ip_address(h)
+        return True
+    except ValueError:
+        return False
+
+
+def is_local_target(h: str) -> bool:
+    """localhost, *.localhost or an IP literal: a lab target with no public DNS to enumerate."""
+    h = h.lower().rstrip(".")
+    return h == "localhost" or h.endswith(".localhost") or is_ip(h)
+
+
+def split_target(d: str) -> tuple[str, int | None]:
+    """Parse a -d value (domain, host:port or URL) into (host, port). Port is None if not given."""
+    d = d.strip()
+    p = urlparse(d if "://" in d else f"//{d}")
+    try:
+        port = p.port
+    except ValueError as e:
+        raise ValueError(f"Invalid port in {d!r}") from e
+    return (p.hostname or "").lower().rstrip("."), port
+
+
 def normalize_domain(d: str) -> str:
-    d = d.strip().lower()
-    if "://" in d:
-        d = urlparse(d).hostname or ""
-    d = d.strip("/").rstrip(".")
-    if not HOST_RE.match(d):
+    d, _ = split_target(d)
+    if not (HOST_RE.match(d) or is_local_target(d)):
         raise ValueError(f"Invalid domain: {d!r}")
     return d
 

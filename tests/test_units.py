@@ -3,13 +3,22 @@ from reconpipe.phases.fingerprint import fingerprint
 from reconpipe.phases.jsextract import extract
 from reconpipe.report.generator import e
 from reconpipe.state import safe_name
-from reconpipe.utils import normalize_domain, normalize_host
+from reconpipe.utils import is_local_target, normalize_domain, normalize_host, split_target
 
 
 def test_normalize():
     assert normalize_domain("https://Example.com/") == "example.com"
     assert normalize_host("*.api.example.com.") == "api.example.com"
     assert normalize_host("bad host") is None
+
+
+def test_local_targets():
+    assert normalize_domain("localhost:3000") == "localhost"
+    assert normalize_domain("http://127.0.0.1:8080/") == "127.0.0.1"
+    assert split_target("localhost:3000") == ("localhost", 3000)
+    assert split_target("example.com") == ("example.com", None)
+    assert is_local_target("localhost") and is_local_target("10.0.0.5")
+    assert not is_local_target("example.com")
 
 
 def test_safe_name_blocks_traversal():
@@ -43,6 +52,12 @@ def test_classify():
     assert classify("/.env")[0] == "env-file"
     assert classify("/backup.sql")[1] == "critical"
     assert classify("/.git/HEAD")[0] == "git-exposure"
+    assert classify("/metrics")[0] == "metrics"
+
+
+def test_dir_listing_express():
+    from reconpipe.phases.vulns import DIR_LISTING
+    assert DIR_LISTING.search("<title>listing directory /ftp</title>")
 
 
 def test_html_escape():

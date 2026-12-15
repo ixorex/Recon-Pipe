@@ -13,7 +13,7 @@ from reconpipe import __version__
 from reconpipe.config import EXAMPLE_CONFIG, load_config
 from reconpipe.log import setup_logging
 from reconpipe.phases import PHASE_NAMES
-from reconpipe.utils import normalize_domain
+from reconpipe.utils import normalize_domain, split_target
 
 app = typer.Typer(add_completion=False, no_args_is_help=True, rich_markup_mode="rich",
                   help="[bold]ReconPipe[/] - async, phase-based recon pipeline. "
@@ -51,7 +51,7 @@ def main(version: bool | None = typer.Option(None, "--version", callback=version
 
 @app.command()
 def scan(
-    domain: str = typer.Option(..., "-d", "--domain", help="Target apex domain, e.g. example.com"),
+    domain: str = typer.Option(..., "-d", "--domain", help="Target domain, e.g. example.com, or a lab host like localhost:3000"),
     output: Path = typer.Option(Path("./results"), "-o", "--output", help="Output directory"),
     threads: int | None = typer.Option(None, "-t", "--threads", help="Concurrent network tasks (default 50)"),
     rate_limit: float | None = typer.Option(None, "--rate-limit", help="Max requests/sec, 0 = unlimited"),
@@ -74,6 +74,7 @@ def scan(
     """Run the recon pipeline against a domain."""
     setup_logging(verbose, str(log_file) if log_file else None)
     try:
+        _, target_port = split_target(domain)
         domain = normalize_domain(domain)
     except ValueError as e:
         raise typer.BadParameter(str(e)) from e
@@ -90,6 +91,10 @@ def scan(
     except (FileNotFoundError, ValueError) as e:
         console.print(f"[red]Config error:[/] {e}")
         raise typer.Exit(2) from e
+    if target_port:
+        # e.g. -d localhost:3000 - probe that port first, then the configured web ports
+        probe = cfg.data.setdefault("probe", {})
+        probe["ports"] = [target_port] + [p for p in probe.get("ports", []) if p != target_port]
     selected = parse_phases(phases)
     console.print(f"[bold cyan]ReconPipe {__version__}[/] target=[bold]{domain}[/] phases={','.join(selected)} "
                   f"threads={cfg['threads']} rate={cfg['rate_limit']}/s")

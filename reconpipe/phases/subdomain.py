@@ -9,7 +9,7 @@ from typing import Any
 from urllib.parse import quote
 
 from reconpipe.phases.base import Context, Phase
-from reconpipe.utils import load_wordlist, normalize_host
+from reconpipe.utils import is_local_target, load_wordlist, normalize_host
 
 
 class SubdomainPhase(Phase):
@@ -18,6 +18,11 @@ class SubdomainPhase(Phase):
 
     async def run(self, ctx: Context) -> dict[str, Any]:
         d = ctx.domain
+        if is_local_target(d):
+            # Never send localhost / private IPs to public passive-DNS services.
+            self.log.info("Local target %s: skipping subdomain enumeration", d)
+            return {"domain": d, "wildcard": {"enabled": False, "ips": []}, "sources": {}, "errors": {},
+                    "count": 1, "subdomains": {d: ["input"]}}
         sources: dict[str, set[str]] = {}
         errors: dict[str, str] = {}
 

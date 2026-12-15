@@ -55,6 +55,10 @@ reconpipe scan -d example.com --proxy http://127.0.0.1:8080 --rate-limit 10 -vv 
 # Custom wordlists, fewer ports, no DNS brute-force
 reconpipe scan -d example.com --sub-wordlist big.txt --content-wordlist raft.txt --top-ports 30 --no-bruteforce
 
+# Local lab target (e.g. OWASP Juice Shop): subdomain/DNS/email checks are skipped,
+# and the given port is probed first
+reconpipe scan -d localhost:3000 --threads 10
+
 # Opt-in default credential checks on HTTP Basic-auth admin panels
 reconpipe scan -d example.com --default-creds
 

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import socket
 from typing import Any
 
 from reconpipe.phases.base import Context, Phase
 from reconpipe.signatures import cdn_from_cname, cdn_from_ip, takeover_service
+from reconpipe.utils import is_ip, is_local_target
 
 HOST_RTYPES = ["A", "AAAA", "CNAME"]
 ZONE_RTYPES = ["MX", "TXT", "NS"]
@@ -17,7 +20,9 @@ class DnsPhase(Phase):
     requires = ("subdomain",)
 
     async def run(self, ctx: Context) -> dict[str, Any]:
-        subs = list(ctx.data("subdomain").get("subdomains", {}).keys()) or [ctx.domain]
+        if is_local_target(ctx.domain):
+            return await self._local(ctx)
+        subs =list(ctx.data("subdomain").get("subdomains", {}).keys()) or [ctx.domain]
 
         async def resolve(host: str) -> dict[str, Any]:
             rec: dict[str, Any] = {"host": host}
@@ -94,6 +99,23 @@ class DnsPhase(Phase):
             "dmarc": dmarc,
             "stats": {"resolved": len(resolved), "unresolved": len(unresolved), "unique_ips": len(by_ip)},
         }
+
+    async def _local(self, ctx: Context) -> dict[str, Any]:
+        """localhost / IP literal: resolve through the OS (hosts file), skip zone and email checks."""
+        h = ctx.domain
+        ips: list[str] = [h] if is_ip(h) else []
+        if not ips:
+            try:
+                infos = await asyncio.get_running_loop().getaddrinfo(h, None, type=socket.SOCK_STREAM)
+                ips = sorted({i[4][0] for i in infos})
+            except OSError as e:
+                self.log.warning("Could not resolve %s: %s", h, e)
+        rec = {"host": h, "A": [ip for ip in ips if ":" not in ip], "AAAA": [ip for ip in ips if ":" in ip],
+               "CNAME": [], "cdn": None}
+        resolved = {h: rec} if ips else {}
+        return {"resolved": resolved, "unresolved": [] if ips else [h],
+                "by_ip": {ip: [h] for ip in ips}, "cdn": {}, "takeover_candidates": [], "dmarc": [],
+                "stats": {"resolved": len(resolved), "unresolved": 0 if ips else 1, "unique_ips": len(ips)}}
 
     async def _dmarc_lookup(self, ctx: Context) -> list[str] | None:
         """DMARC TXT for the target, falling back to parent domains like a mail receiver would

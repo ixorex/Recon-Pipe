@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import re
 from typing import Any
 
@@ -77,8 +78,14 @@ class PortScanPhase(Phase):
                 title, sev = RISKY_PORTS[o["port"]]
                 if o["port"] == 6379 and "NOAUTH" in o["banner"]:
                     sev = "medium"  # auth required
+                ipobj = ipaddress.ip_address(o["ip"])
+                if ipobj.is_loopback or ipobj.is_private:
+                    # Reachable only from this machine / LAN: not an internet exposure.
+                    sev, where = "info", "open on a loopback/private address (not internet-facing)"
+                else:
+                    where = "reachable from the internet"
                 self.finding(title=title, severity=sev, host=o["ip"],
-                             description=f"Port {o['port']}/tcp is reachable from the internet. "
+                             description=f"Port {o['port']}/tcp is {where}. "
                                          f"Hostnames: {', '.join(by_ip.get(o['ip'], [])[:5])}",
                              evidence=o["banner"] or "(no banner)", tags=["ports", "exposure"],
                              remediation="Restrict access with a firewall / security group or VPN.")
