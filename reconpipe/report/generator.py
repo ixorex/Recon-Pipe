@@ -1,4 +1,4 @@
-"""Phase 9 - Report generation: aggregate all phase outputs into JSON, HTML and Markdown."""
+"""Phase 12 - Report generation: aggregate all phase outputs into JSON, HTML and Markdown."""
 
 from __future__ import annotations
 
@@ -12,18 +12,49 @@ from typing import Any
 from reconpipe import __version__
 from reconpipe.attack import build_plan, enrich, navigator_layer
 from reconpipe.models import SEV_RANK, SEVERITIES
-from reconpipe.state import StateStore
+from reconpipe.state import StateStore, write_private
 
 SEV_COLOR = {"critical": "#b00020", "high": "#e65100", "medium": "#f9a825", "low": "#1e88e5", "info": "#607d8b"}
-PHASE_ORDER = ["subdomain", "dns", "probe", "fingerprint", "ports", "content", "js", "vulns", "active"]
+PHASE_ORDER = ["subdomain", "dns", "probe", "fingerprint", "ports", "content", "js", "deps", "cve", "vulns",
+               "active"]
+
+
+def round_stores(root: Path) -> list[StateStore]:
+    """Full blast recursion rounds saved under <root>/rounds/rN (in order)."""
+    rdir = Path(root) / "rounds"
+    if not rdir.is_dir():
+        return []
+    dirs = sorted((d for d in rdir.iterdir() if d.is_dir() and d.name[1:].isdigit()), key=lambda d: int(d.name[1:]))
+    return [StateStore(d) for d in dirs]
+
+
+def _phases(store: StateStore) -> dict[str, Any]:
+    phases = {p: store.load(p) for p in PHASE_ORDER}
+    return {k: v for k, v in phases.items() if v is not None}
+
+
+def merged_dependencies(phase_sets: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Dependencies (with CVEs when the cve phase ran) merged across the main run and blast rounds."""
+    out: dict[str, dict[str, Any]] = {}
+    for ph in phase_sets:
+        cve_deps = {d["key"]: d for d in ph.get("cve", {}).get("dependencies", [])}
+        for d in ph.get("deps", {}).get("dependencies", []):
+            rec = cve_deps.get(d["key"], {**d, "vulns": [], "max_severity": "info", "kev": False})
+            cur = out.get(d["key"])
+            if cur is None:
+                out[d["key"]] = {**rec, "hosts": list(d.get("hosts", []))}
+            else:
+                cur["hosts"] += [h for h in d.get("hosts", []) if h not in cur["hosts"]]
+    return sorted(out.values(), key=lambda d: (SEV_RANK.get(d.get("max_severity", "info"), 9),
+                                               -len(d.get("vulns", [])), d["name"].lower()))
 
 
 def collect(store: StateStore) -> dict[str, Any]:
-    phases = {p: store.load(p) for p in PHASE_ORDER}
-    phases = {k: v for k, v in phases.items() if v is not None}
+    phases = _phases(store)
+    rounds = [(st, _phases(st)) for st in round_stores(store.root)]
     findings = []
     seen = set()
-    for data in phases.values():
+    for data in [*phases.values(), *(v for _, ph in rounds for v in ph.values())]:
         for f in data.get("findings", []):
             key = (f["title"], f["host"], f.get("url"))
             if key not in seen:
@@ -31,7 +62,7 @@ def collect(store: StateStore) -> dict[str, Any]:
                 findings.append(f)
     findings.sort(key=lambda f: (SEV_RANK.get(f["severity"], 9), f["host"], f["title"]))
     enrich(findings)  # computed at report time, so older result folders get ATT&CK tags too
-    ran = [p for p, d in phases.items() if not d.get("skipped")]
+    ran = sorted({p for ph in [phases, *(ph for _, ph in rounds)] for p, d in ph.items() if not d.get("skipped")})
     counts = Counter(f["severity"] for f in findings)
     return {
         "tool": "ReconPipe", "version": __version__,
@@ -40,8 +71,10 @@ def collect(store: StateStore) -> dict[str, Any]:
         "meta": store.meta, "manifest": store.manifest.get("phases", {}),
         "severity_counts": {s: counts.get(s, 0) for s in SEVERITIES},
         "findings": findings,
+        "dependencies": merged_dependencies([phases, *(ph for _, ph in rounds)]),
         "attack_plan": build_plan(findings, ran),
         "phases": phases,
+        "rounds": [{"dir": st.root.name, **(st.meta.get("blast_round") or {}), "phases": ph} for st, ph in rounds],
     }
 
 
@@ -56,10 +89,30 @@ def stats(r: dict[str, Any]) -> dict[str, Any]:
         "Open ports": p.get("ports", {}).get("stats", {}).get("open", 0),
         "Content hits": p.get("content", {}).get("stats", {}).get("hits", 0),
         "JS endpoints": p.get("js", {}).get("stats", {}).get("endpoints", 0),
+        "Dependencies": len(r.get("dependencies", [])),
+        "Known CVEs": len({v["id"] for d in r.get("dependencies", []) for v in d.get("vulns", [])}),
         "Active tests": p.get("active", {}).get("stats", {}).get("tests", "off"),
         "Findings": len(r["findings"]),
         "ATT&CK techniques": len({a["id"] for f in r["findings"] for a in f.get("attack", [])}),
+        **({"Blast rounds": len(r["rounds"])} if r.get("rounds") else {}),
     }
+
+
+def _dep_rows(r: dict[str, Any]) -> list[list[Any]]:
+    rows = []
+    for d in r.get("dependencies", []):
+        vl = d.get("vulns", [])
+        rows.append([d["name"], d["version"] + (" (range)" if d.get("approximate") else ""),
+                     d.get("ecosystem") or (d.get("cpe") or "").split("|")[0] or "-",
+                     "client" if d.get("client_side") else "server",
+                     len(vl), d.get("max_severity", "info") if vl else "-",
+                     ", ".join(v["id"] + (" (KEV)" if v.get("kev") else "") for v in vl[:6])
+                     + (" ..." if len(vl) > 6 else ""),
+                     ", ".join(d.get("hosts", [])[:3])])
+    return rows
+
+
+DEP_HEAD = ["Component", "Version", "Ecosystem / CPE", "Side", "CVEs", "Worst", "Top CVEs", "Seen on"]
 
 
 # --------------------------------------------------------------------------------- markdown
@@ -82,8 +135,8 @@ def _md_plan(r: dict[str, Any]) -> list[str]:
     if plan["recon_techniques"]:
         out += ["Reconnaissance performed by ReconPipe: "
                 + ", ".join(f"{t['id']} {t['name']}" for t in plan["recon_techniques"]), "",
-                "Load `attack-navigator-layer.json` in https://mitre-attack.github.io/attack-navigator/ "
-                "to view the heat map.", ""]
+                ("Load `attack-navigator-layer.json` in https://mitre-attack.github.io/attack-navigator/ "
+                "to view the heat map."), ""]
     return out
 
 
@@ -109,6 +162,10 @@ def render_markdown(r: dict[str, Any]) -> str:
         out += [f"### Info ({len(info)})", ""] + [f"- {_md(f['title'])}: {_md(f.get('url') or f['host'])}"
                                                    for f in info[:100]] + [""]
     out += _md_plan(r)
+    if r.get("dependencies"):
+        out += ["## Dependencies and CVEs", "", "| " + " | ".join(DEP_HEAD) + " |", "|" + "---|" * len(DEP_HEAD)]
+        out += ["| " + " | ".join(_md(c) for c in row) + " |" for row in _dep_rows(r)[:500]]
+        out.append("")
     tech = r["phases"].get("fingerprint", {}).get("summary", {})
     if tech:
         out += ["## Technologies", "", "| Technology | Categories | Versions | Hosts |", "|---|---|---|---|"]
@@ -236,6 +293,8 @@ def render_html(r: dict[str, Any]) -> str:
     js = p.get("js", {})
 
     secs = [
+        _section("Dependencies & CVEs", _table(_dep_rows(r), DEP_HEAD), open_=bool(r.get("dependencies")),
+                 count=len(r.get("dependencies", []))),
         _section("Subdomains", f"<p class=muted>Sources: {e(sub.get('sources', {}))} &middot; wildcard: "
                  f"{e(sub.get('wildcard', {}))}</p>" + _table(
                      [[h, ", ".join(s)] for h, s in sub.get("subdomains", {}).items()], ["Host", "Sources"]),
@@ -295,9 +354,10 @@ def generate(results_dir: str | Path) -> dict[str, Path]:
     root = Path(results_dir)
     paths = {"json": root / "report.json", "html": root / "report.html", "markdown": root / "report.md",
              "navigator": root / "attack-navigator-layer.json"}
-    paths["json"].write_text(json.dumps(r, indent=2, default=str, ensure_ascii=False), encoding="utf-8")
+    # Reports contain secrets harvested from the target: owner-only permissions, atomic writes.
+    write_private(paths["json"], json.dumps(r, indent=2, default=str, ensure_ascii=False))
     layer = navigator_layer(r["target"], r["findings"], r["attack_plan"])
-    paths["navigator"].write_text(json.dumps(layer, indent=2, ensure_ascii=False), encoding="utf-8")
-    paths["html"].write_text(render_html(r), encoding="utf-8")
-    paths["markdown"].write_text(render_markdown(r), encoding="utf-8")
+    write_private(paths["navigator"], json.dumps(layer, indent=2, ensure_ascii=False))
+    write_private(paths["html"], render_html(r))
+    write_private(paths["markdown"], render_markdown(r))
     return paths

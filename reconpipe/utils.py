@@ -72,3 +72,25 @@ def host_of(url: str) -> str:
 def truncate(s: str, n: int = 200) -> str:
     s = s or ""
     return s if len(s) <= n else s[: n - 3] + "..."
+
+
+# ---------------------------------------------------------------------------------------------- safety
+# C0/C1 control characters (incl. ESC) except tab/newline: target-controlled text (titles, banners,
+# paths from robots.txt) must not be able to drive the operator's terminal with escape sequences.
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def safe_text(s: object, limit: int = 500) -> str:
+    """Target-controlled text made safe for a rich console: control chars stripped, markup escaped."""
+    from rich.markup import escape
+
+    return escape(truncate(_CONTROL.sub("", str(s if s is not None else "")), limit))
+
+
+def is_public_ip(ip: str) -> bool:
+    """True for globally routable addresses. False for loopback, RFC 1918, link-local (cloud metadata
+    169.254.169.254), CGNAT, multicast, reserved and unparseable values."""
+    try:
+        return ipaddress.ip_address(ip).is_global
+    except ValueError:
+        return False

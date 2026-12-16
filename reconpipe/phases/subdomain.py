@@ -91,7 +91,7 @@ class SubdomainPhase(Phase):
         return out
 
     async def hackertarget(self, ctx: Context) -> list[str]:
-        r = await ctx.http.get(f"https://api.hackertarget.com/hostsearch/?q={quote(ctx.domain)}")
+        r = await ctx.http.get(f"https://api.hackertarget.com/hostsearch/?q={quote(ctx.domain)}", trusted=True)
         if not r or r.status != 200 or "error" in r.body[:100].lower() or "API count" in r.body:
             return []
         return [line.split(",")[0] for line in r.body.splitlines() if "," in line]

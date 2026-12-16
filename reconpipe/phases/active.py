@@ -1,4 +1,4 @@
-"""Phase 9 - Active vulnerability testing (opt-in: --active / active.enabled).
+"""Phase 11 - Active vulnerability testing (opt-in: --active / active.enabled).
 
 SECURITY / SCOPE: this phase sends attack payloads (SQL injection, XSS, path traversal, JWT forgery,
 login bypass attempts) to the target. Only run it against systems you own or are explicitly

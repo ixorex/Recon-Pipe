@@ -278,3 +278,8 @@ v2/
 robots.txt
 sitemap.xml
 favicon.ico
+ftp
+backup.bak
+backup.old
+uploads/
+files/

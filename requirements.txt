@@ -1,9 +1,33 @@
-# Runtime dependencies (kept in sync with [project.dependencies] in pyproject.toml).
-# Install:      pip install -r requirements.txt
-# Dev/tests:    pip install -r requirements.txt pytest pytest-asyncio ruff
-aiohttp>=3.9
-dnspython>=2.4
-typer>=0.12
-rich>=13.0
-PyYAML>=6.0
-cryptography>=41
+# Pinned, tested runtime dependency set (direct + transitive) for reproducible, supply-chain-safe installs.
+#   Install:    pip install -r requirements.txt
+#   Dev/tests:  pip install -r requirements.txt -r requirements-dev.txt
+# pyproject.toml keeps compatible ranges (with security floors) for `pip install .`.
+# Update deliberately: bump here, run the test suite, check `pip-audit -r requirements.txt`, commit.
+aiohttp==3.14.5
+aiohappyeyeballs==2.7.1
+aiosignal==1.4.0
+attrs==26.1.0
+frozenlist==1.8.0
+multidict==7.2.1
+propcache==0.5.4
+yarl==1.25.1
+idna==3.22
+async-timeout==5.0.1 ; python_version < "3.11"
+dnspython==2.9.2
+typer==0.29.3
+annotated-doc==0.0.7
+shellingham==1.5.4
+colorama==0.4.6 ; platform_system == "Windows"
+rich==15.0.0
+markdown-it-py==4.3.0
+mdurl==0.1.2
+Pygments==2.21.0
+pydantic==2.14.4
+pydantic_core==2.50.5
+annotated-types==0.8.0
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+PyYAML==6.0.5
+cryptography==51.0.1
+cffi==2.1.1 ; platform_python_implementation != "PyPy"
+pycparser==3.12 ; implementation_name != "PyPy"

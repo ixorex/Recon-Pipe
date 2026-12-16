@@ -15,9 +15,25 @@ from reconpipe.config import Config
 from reconpipe.models import Finding
 from reconpipe.net import DnsClient, HttpClient
 from reconpipe.state import StateStore
+from reconpipe.utils import host_of, is_ip, is_local_target, is_public_ip
 
 T = TypeVar("T")
 log = logging.getLogger("reconpipe")
+
+
+def host_in_scope(domain: str, cfg: Config, host: str) -> bool:
+    """The target itself or one of its subdomains, and not matched by a scope.exclude regex."""
+    host = (host or "").lower().rstrip(".")
+    if not host or not (host == domain or host.endswith("." + domain)):
+        return False
+    for pat in cfg.section("scope").get("exclude") or []:
+        try:
+            if re.search(pat, host):
+                return False
+        except re.error:
+            if pat == host:
+                return False
+    return True
 
 
 @dataclass
@@ -29,6 +45,12 @@ class Context:
     store: StateStore
     progress: Progress | None = None
     cache: dict[str, Any] = field(default_factory=dict)
+    _warned: set[str] = field(default_factory=set, repr=False)
+
+    def __post_init__(self) -> None:
+        # Every redirect the shared client follows during this run must stay in scope.
+        if getattr(self.http, "redirect_guard", None) is None:
+            self.http.redirect_guard = self.url_allowed
 
     def data(self, phase: str) -> dict[str, Any]:
         """Output of an earlier phase (from memory this run, else from disk for --resume)."""
@@ -37,21 +59,40 @@ class Context:
         return self.cache[phase]
 
     def in_scope(self, host: str) -> bool:
-        host = host.lower().rstrip(".")
-        if not (host == self.domain or host.endswith("." + self.domain)):
+        return host_in_scope(self.domain, self.cfg, host)
+
+    # --- network safety -------------------------------------------------------------------
+    @property
+    def local_target(self) -> bool:
+        return is_local_target(self.domain)
+
+    def ip_allowed(self, ip: str) -> bool:
+        """Public targets may only reach public IPs unless scope.allow_private is set. Stops a hostile
+        zone from pointing in-scope names at 127.0.0.1, your LAN or 169.254.169.254."""
+        return self.local_target or bool(self.cfg.section("scope").get("allow_private")) or is_public_ip(ip)
+
+    def url_allowed(self, url: str) -> bool:
+        """Redirect guard: follow only to in-scope hosts, and never to a disallowed IP literal."""
+        host = host_of(url).strip("[]")
+        if not host or not self.in_scope(host):
             return False
-        for pat in self.cfg.section("scope").get("exclude") or []:
-            try:
-                if re.search(pat, host):
-                    return False
-            except re.error:
-                if pat == host:
-                    return False
-        return True
+        return not is_ip(host) or self.ip_allowed(host)
 
     # --- convenience accessors used by later phases -------------------------------------
     def resolved_hosts(self) -> list[str]:
-        return sorted(self.data("dns").get("resolved", {}).keys())
+        """Resolved in-scope hosts, minus hosts whose every address is disallowed by ip_allowed()."""
+        out = []
+        for h, rec in self.data("dns").get("resolved", {}).items():
+            ips = list(rec.get("A", [])) + list(rec.get("AAAA", []))
+            if ips and not any(self.ip_allowed(ip) for ip in ips):
+                if h not in self._warned:
+                    self._warned.add(h)
+                    log.warning("Skipping %s: resolves only to private/loopback addresses %s "
+                                "(set scope.allow_private: true / --allow-private if that is intended)",
+                                h, ", ".join(ips[:4]))
+                continue
+            out.append(h)
+        return sorted(out)
 
     def live_services(self) -> list[dict[str, Any]]:
         """Live HTTP services from the probe phase."""

@@ -33,6 +33,11 @@ class PortScanPhase(Phase):
 
         by_ip: dict[str, list[str]] = ctx.data("dns").get("by_ip", {})
         ips = [ip for ip in by_ip if ":" not in ip]  # IPv4 only by default
+        blocked = [ip for ip in ips if not ctx.ip_allowed(ip)]
+        if blocked:
+            self.log.warning("Not scanning %d private/loopback IPs of a public target: %s "
+                             "(--allow-private to include)", len(blocked), ", ".join(blocked[:5]))
+            ips = [ip for ip in ips if ip not in blocked]
         skipped = [ip for ip in ips if cdn_from_ip(ip) and not scan_cdn]
         ips = [ip for ip in ips if ip not in skipped]
         if skipped:
@@ -89,7 +94,7 @@ class PortScanPhase(Phase):
                                          f"Hostnames: {', '.join(by_ip.get(o['ip'], [])[:5])}",
                              evidence=o["banner"] or "(no banner)", tags=["ports", "exposure"],
                              remediation="Restrict access with a firewall / security group or VPN.")
-        return {"hosts": list(hosts.values()), "skipped_cdn_ips": skipped,
+        return {"hosts": list(hosts.values()), "skipped_cdn_ips": skipped, "blocked_private_ips": blocked,
                 "stats": {"ips_scanned": len(ips), "ports_per_ip": len(ports), "open": len(opens)}}
 
 

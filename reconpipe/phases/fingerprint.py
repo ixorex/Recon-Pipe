@@ -139,4 +139,4 @@ class FingerprintPhase(Phase):
 def _looks_like_html_404(body: str, path: str) -> bool:
     """Soft-404 guard: robots/security.txt served as an HTML page is almost always a catch-all."""
     head = body.lstrip()[:200].lower()
-    return path.endswith(".txt") and (head.startswith("<!doctype html") or head.startswith("<html"))
+    return path.endswith(".txt") and (head.startswith(("<!doctype html", "<html")))

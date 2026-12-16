@@ -1,4 +1,4 @@
-"""Phase 8 - Low-hanging vulnerability checks.
+"""Phase 10 - Low-hanging vulnerability checks.
 
 Checks: security headers, cookie flags, open redirect, CORS misconfig, exposed .git,
 directory listing, subdomain-takeover verification and (opt-in) default credentials.

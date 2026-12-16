@@ -103,11 +103,26 @@ class ProbePhase(Phase):
     title = "HTTP Probing"
     requires = ("dns",)
 
+    @staticmethod
+    def _extra(ctx: Context, hosts: list[str]) -> list[tuple[str, int]]:
+        """probe.extra_targets ("host:port"), e.g. web ports found by the port scan in full blast mode.
+        Only in-scope hosts that passed DNS/IP filtering are accepted."""
+        out = []
+        allowed = set(hosts) | {ctx.domain}
+        for t in ctx.cfg.section("probe").get("extra_targets") or []:
+            host, _, port = str(t).rpartition(":")
+            if port.isdigit() and 0 < int(port) < 65536 and host in allowed and ctx.in_scope(host):
+                out.append((host, int(port)))
+        return out
+
     async def run(self, ctx: Context) -> dict[str, Any]:
-        hosts = ctx.resolved_hosts() or [ctx.domain]
-        ports = ctx.cfg.section("probe").get("ports", [80, 443, 8080, 8443])
-        max_redirects = int(ctx.cfg.section("probe").get("max_redirects", 5))
-        jobs = [(h, p) for h in hosts for p in ports]
+        pcfg = ctx.cfg.section("probe")
+        # No DNS data at all (phase not run) -> probe the input; DNS ran but every host was filtered
+        # out by the private-address guard -> probe nothing.
+        hosts = ctx.resolved_hosts() if ctx.data("dns").get("resolved") else [ctx.domain]
+        ports = pcfg.get("ports", [80, 443, 8080, 8443])
+        max_redirects = int(pcfg.get("max_redirects", 5))
+        jobs = list(dict.fromkeys([(h, p) for h in hosts for p in ports] + self._extra(ctx, hosts)))
         certs: dict[str, Any] = {}
 
         async def probe(job: tuple[str, int]) -> dict[str, Any] | None:
@@ -135,6 +150,7 @@ class ProbePhase(Phase):
             return None
 
         services = await ctx.run_tasks("probing", jobs, probe)
+        services.sort(key=lambda x: (x["host"], x["port"]))
 
         # Unique in-scope origins to feed later phases (avoids scanning http+https twice)
         targets: dict[str, dict[str, Any]] = {}

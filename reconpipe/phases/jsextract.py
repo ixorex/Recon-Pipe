@@ -6,6 +6,7 @@ import re
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
+from reconpipe.deps import from_js
 from reconpipe.phases.base import Context, Phase
 from reconpipe.utils import truncate
 
@@ -23,6 +24,8 @@ ENDPOINT_RE = re.compile(
     r"""/[a-zA-Z0-9_\-/.]+\?[a-zA-Z_][\w\-]*=[^"'`\s<>]*|"""
     r"""[a-zA-Z0-9_\-/]{1,}/[a-zA-Z0-9_\-/]{1,}\.(?:php|asp|aspx|jsp|json|action|do|html?)(?:\?[^"'`\s<>]*)?)["'`]"""
 )
+# Same-origin JS chunks referenced from other JS (lazy-loaded webpack/vite chunks): followed when crawling.
+JS_REF = re.compile(r"""["'`]((?:\.{0,2}/)?[\w\-/.]{1,200}\.js)["'`]""")
 TEMPLATE_VAR = re.compile(r"\$\{[^}]{0,80}\}")
 # Explicitly unsafe HTML sinks (framework escape hatches). Generic innerHTML is too noisy in bundles.
 DOM_SINKS = re.compile(r"bypassSecurityTrust(?:Html|Script|ResourceUrl|Url)|dangerouslySetInnerHTML|"
@@ -50,8 +53,8 @@ SECRETS: list[tuple[str, str, str]] = [
     ("JSON Web Token", r"\b(eyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})\b", "medium"),
     ("Firebase URL", r"([a-z0-9\-]+\.firebaseio\.com)", "info"),
     ("Basic Auth in URL", r"(https?://[^/\s:@'\"]+:[^/\s:@'\"]+@[a-zA-Z0-9.\-]+)", "high"),
-    ("Hardcoded password", r"(?i)[\"']?(?:password|passwd|pwd|secret|api_?key|access_?token)[\"']?\s*[:=]\s*"
-                           r"[\"']([^\"'\s]{8,64})[\"']", "medium"),
+    ("Hardcoded password", (r"(?i)[\"']?(?:password|passwd|pwd|secret|api_?key|access_?token)[\"']?\s*[:=]\s*"
+                           r"[\"']([^\"'\s]{8,64})[\"']"), "medium"),
 ]
 _SECRETS = [(n, re.compile(p), s) for n, p, s in SECRETS]
 PLACEHOLDER = re.compile(r"(?i)(x{4,}|\*{3,}|your[_-]?|example|changeme|placeholder|dummy|test|sample|<|\$\{|"
@@ -108,40 +111,72 @@ class JsPhase(Phase):
         seen_js: set[str] = set()
         out_files: list[dict[str, Any]] = []
 
+        crawl_pages = int(cfg.get("crawl_pages", 0))
+        pages_by_base: dict[str, list[str]] = {}
+        if crawl_pages:
+            # Full blast: also scan HTML pages found by content discovery / sitemaps for scripts.
+            for base, hits in ctx.data("content").get("results", {}).items():
+                pages_by_base.setdefault(base, []).extend(
+                    h["url"] for h in hits if h["status"] == 200 and "html" in h.get("content_type", ""))
+            for h in ctx.data("fingerprint").get("hosts", []):
+                sm = (h.get("files", {}).get("/sitemap.xml") or {}).get("urls", [])
+                pages_by_base.setdefault(h["url"], []).extend(u for u in sm if ctx.url_allowed(u))
+        script_srcs: dict[str, list[str]] = {}
+
+        async def fetch_js(u: str, base: str) -> str | None:
+            jr = await ctx.http.get(u, max_body=max_size)
+            if not jr or jr.status != 200:
+                return None
+            res = extract(jr.body, ctx.domain)
+            res["size"] = len(jr.body)
+            res["libraries"] = [list(x) for x in from_js(jr.body)]
+            sm = re.search(r"//[#@]\s*sourceMappingURL=(\S+)", jr.body[-500:])
+            if sm and not sm.group(1).startswith("data:"):
+                map_url = urljoin(u, sm.group(1))
+                mr = await ctx.http.get(map_url, max_body=100, allow_redirects=False)
+                if mr and mr.status == 200 and '"version"' in mr.body:
+                    res["source_map"] = map_url
+                    self.finding(title="JavaScript source map exposed", severity="low", host=base,
+                                 url=map_url, description="Source maps disclose original source code.",
+                                 tags=["js", "disclosure"])
+            out_files.append({"url": u, "host": base, **res})
+            return jr.body
+
         async def host_work(base: str) -> None:
-            r = await ctx.http.get(base + "/", max_body=2_000_000)
-            if not r:
-                return
-            page_url = r.final_url
-            srcs = []
-            for s in SCRIPT_SRC.findall(r.body):
-                u = urljoin(page_url, s.strip())
-                host = urlparse(u).hostname or ""
-                # Only fetch first-party JS (in-scope hosts). Third-party CDNs are out of scope & noisy.
-                if ctx.in_scope(host) and u not in seen_js:
-                    seen_js.add(u)
-                    srcs.append(u)
-            inline = "\n".join(INLINE_SCRIPT.findall(r.body))
-            if inline.strip():
-                res = extract(inline, ctx.domain)
-                if any(res.values()):
-                    out_files.append({"url": page_url + "#inline", "host": base, **res})
-            for u in srcs[:max_files]:
-                jr = await ctx.http.get(u, max_body=max_size)
-                if not jr or jr.status != 200:
+            pages = [base + "/"] + list(dict.fromkeys(pages_by_base.get(base, [])))[:crawl_pages]
+            queue: list[str] = []
+            for i, page in enumerate(pages):
+                r = await ctx.http.get(page, max_body=2_000_000)
+                if not r:
                     continue
-                res = extract(jr.body, ctx.domain)
-                res["size"] = len(jr.body)
-                sm = re.search(r"//[#@]\s*sourceMappingURL=(\S+)", jr.body[-500:])
-                if sm and not sm.group(1).startswith("data:"):
-                    map_url = urljoin(u, sm.group(1))
-                    mr = await ctx.http.get(map_url, max_body=100, allow_redirects=False)
-                    if mr and mr.status == 200 and '"version"' in mr.body:
-                        res["source_map"] = map_url
-                        self.finding(title="JavaScript source map exposed", severity="low", host=base,
-                                     url=map_url, description="Source maps disclose original source code.",
-                                     tags=["js", "disclosure"])
-                out_files.append({"url": u, "host": base, **res})
+                page_url = r.final_url
+                for s in SCRIPT_SRC.findall(r.body):
+                    u = urljoin(page_url, s.strip())
+                    script_srcs.setdefault(base, [])
+                    if u not in script_srcs[base]:
+                        script_srcs[base].append(u)  # third-party too: used for dependency detection
+                    # Only fetch first-party JS (in-scope hosts). Third-party CDNs are out of scope & noisy.
+                    if ctx.in_scope(urlparse(u).hostname or "") and u not in seen_js:
+                        seen_js.add(u)
+                        queue.append(u)
+                inline = "\n".join(INLINE_SCRIPT.findall(r.body))
+                if inline.strip():
+                    res = extract(inline, ctx.domain)
+                    res["libraries"] = [list(x) for x in from_js(inline)]
+                    if any(res.values()):
+                        out_files.append({"url": page_url + ("#inline" if i == 0 else "#inline-page"),
+                                          "host": base, **res})
+            fetched = 0
+            while queue and fetched < max_files:
+                u = queue.pop(0)
+                fetched += 1
+                body = await fetch_js(u, base)
+                if body and crawl_pages:
+                    for ref in JS_REF.findall(body[:max_size]):
+                        cu = urljoin(u, ref)
+                        if cu not in seen_js and ctx.url_allowed(cu):
+                            seen_js.add(cu)
+                            queue.append(cu)
 
         await ctx.run_tasks("JS analysis", ctx.live_base_urls(), host_work)
 
@@ -164,6 +199,6 @@ class JsPhase(Phase):
             if f["internal_urls"]:
                 self.finding(title="Internal URLs referenced in JavaScript", severity="info", host=f["host"],
                              url=f["url"], evidence=", ".join(f["internal_urls"][:5]), tags=["js"])
-        return {"files": out_files, "endpoints": sorted(all_endpoints),
+        return {"files": out_files, "endpoints": sorted(all_endpoints), "script_srcs": script_srcs,
                 "stats": {"js_files": len(out_files), "endpoints": len(all_endpoints),
                           "secrets": sum(len(f["secrets"]) for f in out_files)}}

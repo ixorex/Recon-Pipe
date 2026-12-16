@@ -23,7 +23,11 @@ def setup_logging(verbosity: int, logfile: str | None = None) -> None:
     ]
     if logfile:
         Path(logfile).parent.mkdir(parents=True, exist_ok=True)
-        fh =logging.FileHandler(logfile, encoding="utf-8")
+        fh = logging.FileHandler(logfile, encoding="utf-8")
+        try:
+            Path(logfile).chmod(0o600)  # logs contain target URLs and findings
+        except OSError:
+            pass
         fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
         handlers.append(fh)
     logging.basicConfig(level=level, format="%(message)s", handlers=handlers, force=True)

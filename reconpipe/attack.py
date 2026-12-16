@@ -55,6 +55,11 @@ RULES: list[tuple[str | None, str | None, list[str]]] = [
     (r"^jwt-forge$", None, ["T1606", "T1550.001"]),
     (r"^jwt-data$", None, ["T1552"]),
     (r"^verbose-error$", None, ["T1592.002"]),
+    # Dependencies / CVE mapping
+    (r"^dependency-manifest$", None, ["T1592.002", "T1595.003"]),
+    (r"^cve-server$", None, ["T1190", "T1588.006"]),
+    (r"^cve-client$", None, ["T1189", "T1588.006"]),
+    (r"^kev$", None, ["T1190"]),
 ]
 _RULES = [(re.compile(t) if t else None, re.compile(n, re.IGNORECASE) if n else None, ids) for t, n, ids in RULES]
 
@@ -67,6 +72,8 @@ PHASE_TECHNIQUES = {
     "ports": ["T1595.001", "T1046"],
     "content": ["T1595.003"],
     "js": ["T1593", "T1592.002"],
+    "deps": ["T1592.002"],
+    "cve": ["T1588.006"],
     "vulns": ["T1595.002"],
     "active": ["T1595.002", "T1190"],
 }
@@ -98,6 +105,7 @@ PLAYBOOK: dict[str, str] = {
     "T1087": "Enumerate user accounts from the exposed API for targeted attacks.",
     "T1606": "Forge authentication tokens to impersonate any user, including admins.",
     "T1550.001": "Replay or forge application tokens to access APIs as other users.",
+    "T1588.006": "Pull public exploits / PoCs for the mapped CVEs (KEV-listed first) and test them in a lab.",
 }
 
 SEV_SCORE = {"critical": 100, "high": 80, "medium": 60, "low": 40, "info": 20}

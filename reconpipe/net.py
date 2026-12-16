@@ -7,11 +7,15 @@ enforced globally, and every call fails soft (returns None) instead of raising.
 from __future__ import annotations
 
 import asyncio
+import codecs
+import json
 import logging
 import ssl
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urljoin, urlparse
 
 import aiohttp
 import dns.asyncresolver
@@ -59,7 +63,18 @@ class HttpResult:
     raw_headers: list[tuple[str, str]] = field(default_factory=list)
 
 
+REDIRECT_CODES = (301, 302, 303, 307, 308)
+
+
 class HttpClient:
+    """Shared aiohttp client.
+
+    Target traffic: TLS verification off by default (recon targets often have broken certs), and
+    redirects are followed hop by hop through `redirect_guard`, so a target cannot bounce ReconPipe
+    to out-of-scope hosts or internal addresses. Third-party API traffic (`trusted=True`: passive DNS
+    sources, OSV/NVD/KEV) always verifies TLS, because it carries API keys.
+    """
+
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.sem = asyncio.Semaphore(int(cfg["threads"]))
@@ -67,15 +82,19 @@ class HttpClient:
         self.timeout = aiohttp.ClientTimeout(total=float(cfg["timeout"]), sock_connect=float(cfg["timeout"]))
         self.proxy = cfg.get("proxy")
         self._session: aiohttp.ClientSession | None = None
+        self._verified_ssl = ssl.create_default_context()
         self.max_body = 2_000_000
-        self.stats = {"requests": 0, "errors": 0}
+        self.stats = {"requests": 0, "errors": 0, "redirects_blocked": 0}
+        # Callable(url) -> bool deciding whether a redirect hop may be followed (set by the pipeline
+        # from the run's scope). None = any http(s) URL.
+        self.redirect_guard: Callable[[str], bool] | None = None
 
-    async def __aenter__(self) -> HttpClient:
+    async def __aenter__(self) -> HttpClient:  # noqa: PYI034
         if self.cfg.get("verify_tls"):
             ssl_ctx: ssl.SSLContext | bool = ssl.create_default_context()
         else:
-            # SECURITY: TLS verification disabled by default so recon works against hosts with
-            # invalid certs. Do not reuse this client for anything carrying real credentials.
+            # SECURITY: TLS verification disabled for target traffic only, so recon works against hosts
+            # with invalid certs. Never send real credentials through target requests.
             ssl_ctx = False
         conn = aiohttp.TCPConnector(limit=int(self.cfg["threads"]) * 2, ssl=ssl_ctx, ttl_dns_cache=300,
                                     force_close=False)
@@ -90,65 +109,101 @@ class HttpClient:
         if self._session:
             await self._session.close()
 
+    def _redirect_ok(self, target: str, trusted: bool) -> bool:
+        if urlparse(target).scheme not in ("http", "https"):
+            return False
+        if trusted or self.redirect_guard is None:
+            return True
+        try:
+            return bool(self.redirect_guard(target))
+        except Exception:  # noqa: BLE001 - a broken guard must fail closed
+            return False
+
+    async def _once(self, method: str, url: str, headers: dict[str, str] | None, data: Any, limit: int,
+                    trusted: bool) -> tuple[aiohttp.ClientResponse, bytes]:
+        assert self._session is not None, "use 'async with HttpClient(...)'"
+        kw: dict[str, Any] = {"ssl": self._verified_ssl} if trusted else {}
+        async with self._session.request(method, url, allow_redirects=False, headers=headers, data=data,
+                                         proxy=self.proxy, **kw) as resp:
+            # Cap body size: a hostile server could stream unbounded data (memory DoS).
+            # StreamReader.read(n) returns as soon as *any* data is buffered, so loop until EOF or cap.
+            buf = bytearray()
+            while len(buf) < limit:
+                chunk = await resp.content.read(limit - len(buf))
+                if not chunk:
+                    break
+                buf += chunk
+            return resp, bytes(buf)
+
     async def request(self, method: str, url: str, *, allow_redirects: bool = True,
                       headers: dict[str, str] | None = None, data: Any = None,
-                      max_body: int | None = None, max_redirects: int = 5) -> HttpResult | None:
-        assert self._session is not None, "use 'async with HttpClient(...)'"
-        await self.limiter.acquire()
-        async with self.sem:
-            self.stats["requests"] += 1
-            t0 = time.monotonic()
-            try:
-                async with self._session.request(
-                    method, url, allow_redirects=allow_redirects, headers=headers, data=data,
-                    proxy=self.proxy, max_redirects=max_redirects,
-                ) as resp:
-                    # Cap body size: a hostile server could stream unbounded data (memory DoS).
-                    # StreamReader.read(n) returns as soon as *any* data is buffered, so loop
-                    # until EOF or the cap; a single read() silently truncated large bodies.
-                    limit = max_body or self.max_body
-                    buf = bytearray()
-                    while len(buf) < limit:
-                        chunk = await resp.content.read(limit - len(buf))
-                        if not chunk:
-                            break
-                        buf += chunk
-                    raw = bytes(buf)
-                    charset = resp.charset or "utf-8"
-                    body = raw.decode(charset, errors="replace")
-                    return HttpResult(
-                        url=url,
-                        status=resp.status,
-                        headers={k.lower(): v for k, v in resp.headers.items()},
-                        cookies=resp.headers.getall("Set-Cookie", []),
-                        body=body,
-                        final_url=str(resp.url),
-                        history=[{"url": str(h.url), "status": h.status,
-                                  "location": h.headers.get("Location")} for h in resp.history],
-                        elapsed=round(time.monotonic() - t0, 3),
-                        raw_headers=[(k, v) for k, v in resp.headers.items()],
-                    )
-            except (aiohttp.ClientError, asyncio.TimeoutError, UnicodeError, ValueError, OSError) as e:
-                self.stats["errors"] += 1
-                log.debug("HTTP %s %s failed: %s", method, url, type(e).__name__)
-                return None
-            except Exception as e:  # noqa: BLE001 - never let one host kill the pipeline
-                self.stats["errors"] += 1
-                log.debug("HTTP %s %s unexpected error: %r", method, url, e)
-                return None
+                      max_body: int | None = None, max_redirects: int = 5,
+                      trusted: bool = False) -> HttpResult | None:
+        limit = max_body or self.max_body
+        history: list[dict[str, Any]] = []
+        cur, meth, body_data = url, method, data
+        t0 = time.monotonic()
+        for hop in range(max_redirects + 1):
+            await self.limiter.acquire()
+            async with self.sem:
+                self.stats["requests"] += 1
+                try:
+                    resp, raw = await self._once(meth, cur, headers, body_data, limit, trusted)
+                except (aiohttp.ClientError, asyncio.TimeoutError, UnicodeError, ValueError, OSError) as e:
+                    self.stats["errors"] += 1
+                    log.debug("HTTP %s %s failed: %s", meth, cur, type(e).__name__)
+                    return None
+                except Exception as e:  # noqa: BLE001 - never let one host kill the pipeline
+                    self.stats["errors"] += 1
+                    log.debug("HTTP %s %s unexpected error: %r", meth, cur, e)
+                    return None
+            loc = resp.headers.get("Location")
+            if allow_redirects and resp.status in REDIRECT_CODES and loc and hop < max_redirects:
+                nxt = urljoin(cur, loc)
+                if self._redirect_ok(nxt, trusted):
+                    history.append({"url": cur, "status": resp.status, "location": loc})
+                    if resp.status == 303 or (resp.status in (301, 302) and meth == "POST"):
+                        meth, body_data = "GET", None
+                    cur = nxt
+                    continue
+                self.stats["redirects_blocked"] += 1
+                log.debug("Redirect %s -> %s blocked (out of scope)", cur, nxt)
+            return HttpResult(
+                url=url,
+                status=resp.status,
+                headers={k.lower(): v for k, v in resp.headers.items()},
+                cookies=resp.headers.getall("Set-Cookie", []),
+                body=raw.decode(resp.charset or "utf-8", errors="replace") if _known_charset(resp.charset)
+                else raw.decode("utf-8", errors="replace"),
+                final_url=str(resp.url),
+                history=history,
+                elapsed=round(time.monotonic() - t0, 3),
+                raw_headers=list(resp.headers.items()),
+            )
+        return None  # pragma: no cover - loop always returns
 
     async def get(self, url: str, **kw: Any) -> HttpResult | None:
         return await self.request("GET", url, **kw)
 
-    async def get_json(self, url: str, headers: dict[str, str] | None = None) -> Any:
-        import json
-        r = await self.get(url, headers=headers, max_body=50_000_000)
+    async def get_json(self, url: str, headers: dict[str, str] | None = None, trusted: bool = True) -> Any:
+        """JSON from a third-party API (TLS verified by default)."""
+        r = await self.get(url, headers=headers, max_body=50_000_000, trusted=trusted)
         if not r or r.status != 200:
             return None
         try:
             return json.loads(r.body)
         except ValueError:
             return None
+
+
+def _known_charset(cs: str | None) -> bool:
+    if not cs:
+        return False
+    try:
+        codecs.lookup(cs)
+        return True
+    except LookupError:
+        return False
 
 
 class DnsClient:

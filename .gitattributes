@@ -1,0 +1,2 @@
+* text=auto eol=lf
+reconpipe/data/*.json -text

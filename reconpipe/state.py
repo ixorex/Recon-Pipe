@@ -21,10 +21,32 @@ def safe_name(s: str) -> str:
     return s or "target"
 
 
+def private_dir(p: Path) -> Path:
+    """mkdir -p with owner-only permissions: results hold secrets harvested from targets."""
+    p.mkdir(parents=True, exist_ok=True)
+    try:
+        p.chmod(0o700)
+    except OSError:  # pragma: no cover - e.g. some network filesystems
+        pass
+    return p
+
+
+def write_private(p: Path, text: str) -> Path:
+    """Atomically write a text file readable only by the owner (0600 on POSIX)."""
+    fd, tmp = tempfile.mkstemp(dir=str(p.parent), prefix=".tmp-", suffix=p.suffix)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        os.replace(tmp, p)  # mkstemp files are already 0600
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    return p
+
+
 class StateStore:
     def __init__(self, root: Path):
-        self.root = Path(root)
-        self.root.mkdir(parents=True, exist_ok=True)
+        self.root = private_dir(Path(root))
         self.manifest_path = self.root / "manifest.json"
         self.manifest: dict[str, Any] = self._read(self.manifest_path) or {"phases": {}}
 
@@ -38,21 +60,22 @@ class StateStore:
             return None
 
     def _write_atomic(self, p: Path, data: Any) -> None:
-        fd, tmp = tempfile.mkstemp(dir=str(p.parent), prefix=".tmp-", suffix=".json")
+        write_private(p, json.dumps(data, indent=2, default=str, ensure_ascii=False))
+
+    def _inside(self, p: Path) -> bool:
+        """SECURITY: manifest paths are data; never read files outside this results directory."""
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(data, fh, indent=2, default=str, ensure_ascii=False)
-            os.replace(tmp, p)
-        finally:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
+            return p.resolve().is_relative_to(self.root.resolve())
+        except (OSError, ValueError):
+            return False
 
     def phase_path(self, index: int, name: str) -> Path:
         return self.root / f"{index:02d}_{name}.json"
 
     def done(self, name: str) -> bool:
         info = self.manifest["phases"].get(name)
-        return bool(info and info.get("status") == "done" and Path(info["file"]).is_file())
+        return bool(info and info.get("status") == "done" and self._inside(Path(info["file"]))
+                    and Path(info["file"]).is_file())
 
     def save(self, index: int, name: str, data: dict[str, Any], elapsed: float) -> Path:
         p = self.phase_path(index, name)
@@ -70,7 +93,7 @@ class StateStore:
 
     def load(self, name: str) -> dict[str, Any] | None:
         info = self.manifest["phases"].get(name)
-        if info and info.get("file"):
+        if info and info.get("file") and self._inside(Path(info["file"])) and Path(info["file"]).is_file():
             return self._read(Path(info["file"]))
         # Fallback: find by filename pattern (manifest missing or moved directory)
         for p in sorted(self.root.glob(f"*_{name}.json")):
