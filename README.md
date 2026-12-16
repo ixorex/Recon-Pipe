@@ -3,8 +3,9 @@
 Async, phase-based automated reconnaissance pipeline for **authorized** security testing
 (bug bounty programs in scope, pentest engagements, your own assets).
 
-> ⚠️ Only scan targets you have written permission to test. Port scanning, content brute-forcing and
-> default-credential checks are active techniques and may be illegal without authorization.
+> ⚠️ Only scan targets you have written permission to test. Port scanning, content brute-forcing,
+> default-credential checks and `--active` attack payloads are active techniques and may be illegal
+> without authorization.
 
 ## Features
 
@@ -47,15 +48,66 @@ e.g. a local [OWASP Juice Shop](https://owasp.org/www-project-juice-shop/).
 
 ## Install
 
-```bash
-git clone https://github.com/ixorex/reconpipe.git && cd reconpipe
-python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+Requires **Python 3.10+** and Git. Dependencies are listed in `requirements.txt`
+(aiohttp, dnspython, typer, rich, PyYAML, cryptography).
+
+### Windows (PowerShell)
+
+```powershell
+git clone https://github.com/ixorex/reconpipe.git
+cd reconpipe
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1          # cmd.exe: .venv\Scripts\activate.bat
 pip install -r requirements.txt
-pip install -e .         # adds the `reconpipe` command (or: pip install -e '.[dev]' for tests/lint)
-reconpipe --help         # without installing: python -m reconpipe --help
+pip install -e .                      # adds the `reconpipe` command
+reconpipe --help
 ```
 
-Requires Python 3.10+.
+If PowerShell refuses to run `Activate.ps1` ("running scripts is disabled on this system"), allow
+local scripts for your user once with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, or call
+the venv directly without activating: `.\.venv\Scripts\reconpipe.exe --help`.
+
+### macOS / Linux
+
+```bash
+git clone https://github.com/ixorex/reconpipe.git
+cd reconpipe
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+pip install -e .
+reconpipe --help
+```
+
+Activate the venv (`.venv\Scripts\Activate.ps1` or `source .venv/bin/activate`) in every new terminal
+before running `reconpipe`. Without `pip install -e .` you can still run it as `python -m reconpipe`.
+
+### Updating
+
+```bash
+git pull
+pip install -r requirements.txt       # picks up any new dependencies
+```
+
+## Quick start: safe local lab (OWASP Juice Shop)
+
+The safest way to try every phase, including `--active`, is a deliberately vulnerable app on your own machine.
+
+1. Start [OWASP Juice Shop](https://owasp.org/www-project-juice-shop/) on port 3000, either with Docker
+   (`docker run -d -p 3000:3000 bkimminich/juice-shop`) or, without Docker, by downloading the
+   `juice-shop-<version>_node<NN>_win32_x64.zip` (or linux/macOS) build that matches your Node.js
+   version from the [releases page](https://github.com/juice-shop/juice-shop/releases), unzipping it and
+   running `npm start` (or `node build/app`) inside the folder.
+2. Check http://localhost:3000 opens in your browser.
+3. Scan it:
+
+   ```bash
+   reconpipe scan -d localhost:3000 --threads 10 --active
+   ```
+
+4. Open `results/localhost/report.html`, and load `results/localhost/attack-navigator-layer.json` in the
+   [ATT&CK Navigator](https://mitre-attack.github.io/attack-navigator/) ("Open Existing Layer" →
+   "Upload from local").
 
 ## Usage
 
@@ -90,7 +142,36 @@ reconpipe phases          # list phases
 reconpipe init-config     # write an example reconpipe.yaml
 ```
 
-Phase aliases are accepted (`sub`, `http`, `tech`, `portscan`, `dirs`, `endpoints`, `vuln`...).
+On Windows PowerShell, continue long commands with a backtick (`` ` ``) instead of `\`, and quote
+regexes with single quotes as shown.
+
+Phase aliases are accepted (`sub`, `http`, `tech`, `portscan`, `dirs`, `endpoints`, `vuln`, `attack`...).
+
+### `scan` options
+
+| Option | Description |
+|---|---|
+| `-d, --domain` | Target: `example.com`, a URL, or a lab host such as `localhost:3000` / `127.0.0.1:8080` (required) |
+| `-o, --output` | Output directory (default `./results`) |
+| `-t, --threads` | Concurrent network tasks (default 50) |
+| `--rate-limit` | Max requests per second, `0` = unlimited (default 100) |
+| `--timeout` | Per-request timeout in seconds (default 10) |
+| `-p, --phases` | Comma list of phases or `all` (default) |
+| `--resume` | Skip phases already completed in the output directory |
+| `-c, --config` | YAML config file |
+| `--proxy` | HTTP proxy, e.g. Burp at `http://127.0.0.1:8080` |
+| `--no-bruteforce` | Skip DNS brute-force |
+| `--sub-wordlist`, `--content-wordlist` | Custom wordlists |
+| `--top-ports` | Number of top ports to scan (max 100) |
+| `--exclude` | Regex of hosts to exclude (repeatable) |
+| `--default-creds` | Try default credentials on HTTP Basic-auth admin panels (opt-in) |
+| `--active` | Run the active testing phase (attack payloads, opt-in, asks for confirmation) |
+| `-y, --yes` | Skip the `--active` confirmation prompt (for scripts/CI) |
+| `-v, --verbose` | `-v` info, `-vv` debug, `-vvv` trace |
+| `--log-file` | Also write logs to this file |
+
+Other commands: `reconpipe report <results-dir>` regenerates reports (including the ATT&CK plan) from
+saved data, `reconpipe phases` lists phases, `reconpipe init-config` writes an example `reconpipe.yaml`.
 
 ## Configuration
 
@@ -112,10 +193,12 @@ ports: {top: 100, scan_cdn: false, concurrency: 300}
 content: {wordlist: null, max_hosts: 50, extensions: [php, bak]}
 js: {max_files_per_host: 30}
 vulns: {default_creds: false, open_redirect: true, cors: true}
+active: {enabled: false, max_endpoints: 150}   # enabled: true is the same as --active
 scope: {exclude: []}
 ```
 
-API keys are masked (`abc***`) before config is written into `manifest.json`.
+API keys are masked (`abc***`) before config is written into `manifest.json`. `reconpipe.yaml`,
+`config.yaml`, `.env` files and `results/` are in `.gitignore`, so keys and scan output are never committed.
 
 ## Output layout
 
@@ -142,12 +225,28 @@ Every phase file has a `findings` list; the report merges, de-duplicates and sev
 ## Development
 
 ```bash
-pip install -e '.[dev]'
-pytest -q          # unit tests + integration test against a local deliberately-vulnerable aiohttp app
+pip install -r requirements.txt
+pip install -e '.[dev]'     # adds pytest, pytest-asyncio, ruff
+pytest -q                   # unit tests + integration tests against local deliberately-vulnerable aiohttp apps
+ruff check reconpipe tests
 ```
+
+New active checks should be opt-in and tagged so `reconpipe/attack.py` can map them to ATT&CK
+(add a rule to `RULES`; the tests verify every mapped technique ID exists).
 
 Add a phase by subclassing `reconpipe.phases.base.Phase` (set `name`, `title`, `requires`, implement
 `async run(ctx) -> dict`) and registering it in `reconpipe/phases/__init__.py`.
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `reconpipe: command not found` / not recognized | Activate the venv, or run `pip install -e .` (or use `python -m reconpipe`) |
+| `ModuleNotFoundError: No module named 'aiohttp'` (or typer, rich, dns, yaml...) | `pip install -r requirements.txt` inside the activated venv |
+| `Activate.ps1 cannot be loaded` on Windows | `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, or call `.\.venv\Scripts\reconpipe.exe` directly |
+| Garbled box characters in old Windows consoles | Use Windows Terminal, or set `$env:PYTHONIOENCODING="utf-8"` |
+| Scan finds no live services | Check the target opens in a browser from the same machine; firewalls/VPNs can block it |
+| `Invalid domain` | Pass a hostname (`example.com`), URL, or `localhost:PORT`, not a path |
 
 ## Security notes
 
