@@ -81,9 +81,18 @@ async def run_pipeline(domain: str, cfg: Config, outdir: Path, phases: list[str]
                 store.save(idx, phase.name, data, elapsed)
                 ctx.cache[phase.name] = data
                 nf = len(data.get("findings", []))
-                progress.console.print(f"[green]✓[/] {idx}. {phase.title} "
-                                       f"[dim]({elapsed:.1f}s, {nf} findings)[/]")
-                summary.append((phase.title, "[green]done", f"{elapsed:.1f}s"))
+                if data.get("skipped"):
+                    progress.console.print(f"[yellow]↷ {idx}. {phase.title}: skipped - "
+                                           f"{safe_text(data.get('reason', ''))}[/]")
+                    summary.append((phase.title, "[yellow]skipped", f"{elapsed:.1f}s"))
+                else:
+                    extra = ""
+                    if phase.name == "active":
+                        st = data.get("stats", {})
+                        extra = f", {st.get('tests', 0)} tests, {st.get('forms', 0)} forms"
+                    progress.console.print(f"[green]✓[/] {idx}. {phase.title} "
+                                           f"[dim]({elapsed:.1f}s, {nf} findings{extra})[/]")
+                    summary.append((phase.title, "[green]done", f"{elapsed:.1f}s"))
                 progress.advance(overall)
             if "report" in phases:
                 n = len(PHASES) + 1

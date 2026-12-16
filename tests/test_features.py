@@ -552,3 +552,79 @@ def test_authorization_gate_for_config_file_active(tmp_path):
     assert not authorize(domain, build_config("example.com", ScanOptions(config=cfgfile))[1], quiet, ask=eof)
     d2, c2 = build_config("example.com", ScanOptions())
     assert authorize(d2, c2, quiet, ask=eof)  # passive run: no prompt needed
+
+
+# ============================================================================== active: classic HTML apps
+def make_classic_app() -> web.Application:
+    """Server-rendered site (no JS endpoints): inputs exist only as links and HTML forms."""
+    async def index(req):
+        return web.Response(content_type="text/html", text=(
+            '<html><a href="/page.jsp?content=about.htm">About</a><a href="page.jsp?content=x.htm">X</a>'
+            '<a href="/login.jsp">Login</a><a href="/style.css">css</a><a href="https://other.example/?q=1">ext</a>'
+            '<form id="s" method="get" action="/search.jsp"><input type="text" name="query">'
+            '<input type="submit" value="Go"></form></html>'))
+
+    async def login_page(req):
+        return web.Response(content_type="text/html", text=(
+            '<form action="doLogin" method="post"><input type="text" name="uid" value="">'
+            '<input type="password" name="passw"><input type="submit" name="btnSubmit" value="Login"></form>'))
+
+    async def do_login(req):
+        data = await req.post()
+        if "'" in data.get("uid", "") and ("--" in data["uid"] or "OR" in data["uid"].upper()):
+            raise web.HTTPFound("/bank/main.jsp", headers={"Set-Cookie": "AltoroAccounts=123"})
+        raise web.HTTPFound("/login.jsp?error=1")
+
+    async def search(req):
+        q = req.query.get("query", "")
+        return web.Response(content_type="text/html", text=f"<p>No results for {q}</p>")
+
+    async def page(req):
+        if "'" in req.query.get("content", ""):
+            return web.Response(status=500, text="java.sql.SQLException: unterminated quoted string")
+        return web.Response(content_type="text/html", text="<p>page</p>")
+
+    async def nf(req):
+        return web.Response(status=404, text="nope")
+
+    app = web.Application()
+    app.router.add_get("/", index)
+    app.router.add_get("/login.jsp", login_page)
+    app.router.add_post("/doLogin", do_login)
+    app.router.add_get("/search.jsp", search)
+    app.router.add_get("/page.jsp", page)
+    app.router.add_get("/{tail:.*}", nf)
+    return app
+
+
+def test_active_crawls_links_and_forms(tmp_path):
+    from reconpipe.phases.active import ActivePhase, parse_forms
+
+    forms = parse_forms('<form action="doLogin" method="POST"><input name="uid" value="a&amp;b">'
+                        '<input type=password name=passw><textarea name="msg"></textarea>'
+                        '<input type="submit" name="go" value="Login"></form>', "http://h/login.jsp")
+    assert forms == [{"url": "http://h/doLogin", "method": "post", "fields": {"uid": "a&b", "passw": "", "msg": "",
+                                                                             "go": "Login"},
+                      "types": {"uid": "text", "passw": "password", "msg": "textarea", "go": "submit"}}]
+
+    async def main():
+        runner, port = await start(make_classic_app())
+        cfg = load_config(None, {"threads": 5, "rate_limit": 0, "timeout": 5, "active": {"enabled": True}})
+        origin = f"http://127.0.0.1:{port}"
+        store = StateStore(tmp_path / "c")
+        async with HttpClient(cfg) as http:
+            ctx = Context("127.0.0.1", cfg, http, DnsClient(cfg), store)
+            ctx.cache.update({"probe": {"targets": [{"origin": origin}]}, "js": {}, "content": {}, "vulns": {}})
+            d = await ActivePhase().execute(ctx)
+        await runner.cleanup()
+        return d
+
+    d = asyncio.run(main())
+    titles = {f["title"] for f in d["findings"]}
+    assert "SQL injection authentication bypass" in titles
+    assert "SQL injection in parameter 'content'" in titles
+    assert "Reflected XSS in parameter 'query'" in titles
+    assert d["stats"]["forms"] == 2
+    # index.jsp?content=a / ?content=b dedupe to one input; off-origin links ignored
+    assert sum(1 for t in d["tests"] if t["test"] == "sqli-error" and "content" in t["url"]) == 1
+    assert not any("other.example" in t["url"] for t in d["tests"])

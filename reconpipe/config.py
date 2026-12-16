@@ -44,7 +44,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "blast": {"max_depth": 3, "max_new_hosts": 100},  # full blast recursion limits
     "vulns": {"default_creds": False, "open_redirect": True, "cors": True},
-    "active": {"enabled": False, "max_endpoints": 150},  # attack payloads: authorized targets only
+    "active": {"enabled": False, "max_endpoints": 150, "crawl_pages": 40},  # attack payloads: authorized targets only
     # exclude: host regexes. allow_private: for a public target, also test hosts that resolve to
     # private/loopback/link-local IPs (off by default: a hostile DNS zone could point "its" subdomains
     # at your LAN or the cloud metadata service and make ReconPipe attack them).
@@ -64,7 +64,7 @@ BOUNDS: list[tuple[str, float, float]] = [
     ("ports.top", 1, 100), ("ports.concurrency", 1, 5000), ("content.max_hosts", 1, 10_000),
     ("content.recursive_depth", 0, 5), ("content.recursive_words", 1, 100_000),
     ("js.max_files_per_host", 1, 1000), ("js.crawl_pages", 0, 500),
-    ("active.max_endpoints", 1, 10_000), ("cve.cache_ttl_hours", 0, 24 * 365),
+    ("active.max_endpoints", 1, 10_000), ("active.crawl_pages", 1, 2000), ("cve.cache_ttl_hours", 0, 24 * 365),
     ("cve.max_nvd_queries", 0, 10_000), ("cve.max_per_dependency", 1, 1000),
     ("blast.max_depth", 0, 10), ("blast.max_new_hosts", 0, 10_000),
 ]

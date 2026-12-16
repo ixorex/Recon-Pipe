@@ -148,6 +148,9 @@ class ReconShell(cmd.Cmd):
             raise ValueError(f"unknown option(s): {' '.join(unknown)}")
         assert self.target is not None
         domain, cfg = build_config(self.target, opts)
+        if "active" in phases and not cfg.section("active").get("enabled"):
+            self.console.print("[yellow]Active attack tests are OFF for this run[/] (the active phase will be "
+                               "skipped). Use [bold]scan --active[/], [bold]set active on[/] or [bold]blast[/].")
         if domain in self.authorized:
             if cfg.section("active").get("enabled") or cfg.section("vulns").get("default_creds"):
                 cfg.data["authorization"] = {"target": domain, "method": "shell-session"}

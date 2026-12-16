@@ -34,7 +34,7 @@ an interactive shell, and a security hardening pass (see [Security and safe use]
 | 8 | Dependency Scanning | `deps` | server software, frameworks, CMS, JS libraries and package versions from headers, banners, JS headers, script/CDN URLs and exposed `package.json` / `package-lock.json` / `yarn.lock` / `composer.lock` / `requirements.txt` / `Gemfile.lock` |
 | 9 | CVE Mapping | `cve` | matches every versioned dependency against OSV.dev, the NVD CVE API 2.0 and the CISA Known Exploited Vulnerabilities catalog (cached); CVSS scores, fixed versions, KEV flags |
 | 10 | Vulnerability Checks | `vulns` | missing security headers, cookie flags, open redirect, CORS, exposed .git, directory listing, takeover verification, default creds (opt-in) |
-| 11 | Active Testing (opt-in `--active`) | `active` | SQLi (error-based, path, JSON login bypass), reflected XSS, path traversal, null-byte file-filter bypass, open redirect (incl. allowlist bypass), SSRF candidates, JWT checks (alg=none, sensitive claims), unauthenticated API data, IDOR, verbose errors |
+| 11 | Active Testing (opt-in `--active`) | `active` | SQLi (error-based, path, JSON and HTML-form login bypass), HTML link/form crawl, reflected XSS, path traversal, null-byte file-filter bypass, open redirect (incl. allowlist bypass), SSRF candidates, JWT checks (alg=none, sensitive claims), unauthenticated API data, IDOR, verbose errors |
 | 12 | Report Generation | `report` | severity-ranked JSON + HTML + Markdown, every finding mapped to MITRE ATT&CK, a kill-chain attack plan, and an ATT&CK Navigator layer |
 
 ### MITRE ATT&CK mapping
@@ -92,6 +92,10 @@ or at the limits: `--max-depth` (default 3 rounds), `--max-hosts` (default 100 n
 its name, for a local lab target you answer y/N (`-y` skips the prompt for scripts; the confirmation is
 recorded in `manifest.json`). The same gate applies to `--default-creds`, `blast`, and to
 `active.enabled: true` set in a config file.
+Without `--active` the phase shows as **skipped** in the summary, with the reason and how to turn it on.
+Inputs come from JS endpoints, content-discovery hits and a same-origin HTML crawl (`active.crawl_pages`,
+default 40) that picks up links with query parameters and GET/POST forms, so classic server-rendered
+sites (JSP, PHP, ASP) get their search boxes, feedback forms and login forms tested too.
 Payloads are detection-only: nothing is modified and there are no out-of-band callbacks, but login
 bypass attempts do create sessions. **Only use it on systems you own or have written permission to test**,
 e.g. a local [OWASP Juice Shop](https://owasp.org/www-project-juice-shop/).
@@ -278,7 +282,7 @@ ports: {top: 100, scan_cdn: false, concurrency: 300}
 content: {wordlist: null, max_hosts: 50, extensions: [php, bak]}
 js: {max_files_per_host: 30}
 vulns: {default_creds: false, open_redirect: true, cors: true}
-active: {enabled: false, max_endpoints: 150}   # enabled: true is the same as --active (still asks)
+active: {enabled: false, max_endpoints: 150, crawl_pages: 40}   # enabled: true is the same as --active (still asks)
 deps: {manifests: true}                        # probe for exposed package manifests
 cve: {enabled: true, osv: true, nvd: true, kev: true, cache_ttl_hours: 24, max_nvd_queries: 40}
 blast: {max_depth: 3, max_new_hosts: 100}
