@@ -48,8 +48,11 @@ e.g. a local [OWASP Juice Shop](https://owasp.org/www-project-juice-shop/).
 ## Install
 
 ```bash
-pip install .            # or: pip install -e '.[dev]' for development
-reconpipe --help
+git clone https://github.com/ixorex/reconpipe.git && cd reconpipe
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+pip install -e .         # adds the `reconpipe` command (or: pip install -e '.[dev]' for tests/lint)
+reconpipe --help         # without installing: python -m reconpipe --help
 ```
 
 Requires Python 3.10+.
